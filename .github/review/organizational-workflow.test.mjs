@@ -606,8 +606,9 @@ test("центральный caller передаёт полный контрак
 
   for (const jobId of ["manual-review", "automatic-review"]) {
     const job = extractJob(organizationCaller, jobId);
+    const lines = job.split("\n");
     for (const input of expectedInputs) {
-      assert.ok(job.includes(`      ${input}`), `${jobId}: отсутствует ${input}`);
+      assert.ok(lines.includes(`      ${input}`), `${jobId}: отсутствует ${input}`);
     }
     assert.ok(job.includes('      DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}'));
   }
