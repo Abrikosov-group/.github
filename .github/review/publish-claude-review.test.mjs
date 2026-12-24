@@ -25,8 +25,8 @@ import {
 const BASE_SHA = "1".repeat(40);
 const HEAD_SHA = "2".repeat(40);
 const STANDARD_MODEL = "claude-sonnet-5";
-const DEEP_MODEL = "claude-opus-5-5";
-const SPARK_MODEL = "gpt-5.3-codex-spark";
+const DEEP_MODEL = "claude-opus-5-6";
+const SPARK_MODEL = "gpt-6.3-astra";
 
 function pullRequestFixture({
   baseSha = BASE_SHA,
@@ -445,21 +445,21 @@ test("различает обычное и углублённое ревью о�
   const deepPayload = buildReviewPayload({ findings: [] }, BASE_SHA, HEAD_SHA, DEEP_MODEL);
 
   assert.notEqual(standardMarker, deepMarker);
-  assert.match(deepPayload.body, /Claude Opus 5\.5, усилие `xhigh`/u);
+  assert.match(deepPayload.body, /Claude Opus 5\.6, усилие `xhigh`/u);
   assert.throws(
     () => reviewMarker(BASE_SHA, HEAD_SHA, "claude-unknown-5"),
     /REVIEW_MODEL/u,
   );
 });
 
-test("создаёт отдельное русское ревью GPT-5.3-Codex-Spark", () => {
+test("создаёт отдельное русское ревью GPT-6.3 Astra", () => {
   const marker = reviewMarker(BASE_SHA, HEAD_SHA, SPARK_MODEL);
   const payload = buildReviewPayload({ findings: [] }, BASE_SHA, HEAD_SHA, SPARK_MODEL);
 
   assert.match(marker, /^<!-- codex-review:/u);
   assert.ok(payload.body.startsWith(marker));
   assert.match(payload.body, /### Ревью Codex/u);
-  assert.match(payload.body, /GPT-5\.3-Codex-Spark, усилие `xhigh`/u);
+  assert.match(payload.body, /GPT-6\.3 Astra, усилие `xhigh`/u);
   assert.notEqual(marker, reviewMarker(BASE_SHA, HEAD_SHA, STANDARD_MODEL));
 });
 
@@ -475,7 +475,7 @@ test("Terra публикуется как отдельная модель без
 
 test("Opus повторно используется для точного коммита и проверенного профиля", async () => {
   const payload = buildReviewPayload({ findings: [] }, BASE_SHA, HEAD_SHA, DEEP_MODEL);
-  const marker = "<!-- claude-profile:opus-5-5-xhigh-standard-v1 -->";
+  const marker = "<!-- claude-profile:opus-5-6-xhigh-standard-v1 -->";
   assert.ok(payload.body.includes(marker));
   for (const [sha, body, expected] of [
     [HEAD_SHA, payload.body, false],
@@ -492,11 +492,11 @@ test("Opus повторно используется для точного ко�
 });
 
 test("резерв публикуется как Sol и переиспользуется только с согласованным профилем", async () => {
-  const model = "gpt-5.6-sol";
+  const model = "gpt-6.2-sol";
   const payload = buildReviewPayload({ findings: [] }, BASE_SHA, HEAD_SHA, model);
-  assert.match(payload.body, /GPT-5\.6 Sol, усилие `xhigh`/u);
+  assert.match(payload.body, /GPT-6\.2 Sol, усилие `xhigh`/u);
   assert.match(payload.body, /<!-- codex-fallback-profile:sol-xhigh-standard-v1 -->/u);
-  assert.doesNotMatch(payload.body, /GPT-5\.3-Codex-Spark/u);
+  assert.doesNotMatch(payload.body, /GPT-6\.3 Astra/u);
   for (const profile of ["", "<!-- codex-fallback-profile:sol-xhigh-standard-v1 -->"]) {
     let reads = 0;
     const needed = await withFetch(async () => {
@@ -541,7 +541,7 @@ test("читает структурированный результат Codex �
   }
 
   const payload = JSON.parse(calls[3].options.body);
-  assert.match(payload.body, /GPT-5\.3-Codex-Spark/u);
+  assert.match(payload.body, /GPT-6\.3 Astra/u);
 });
 
 test("до запуска Claude пропускает дубликат и устаревшее событие", async () => {
@@ -899,7 +899,7 @@ test("публикует Opus после Sonnet для того же diff", asyn
   assert.equal(calls.length, 5);
   const payload = JSON.parse(calls[3].options.body);
   assert.ok(payload.body.startsWith(reviewMarker(BASE_SHA, HEAD_SHA, DEEP_MODEL)));
-  assert.match(payload.body, /Claude Opus 5\.5/u);
+  assert.match(payload.body, /Claude Opus 5\.6/u);
 });
 
 test("[6] помечает опубликованное ревью устаревшим при закрытии PR и падает закрыто", async () => {

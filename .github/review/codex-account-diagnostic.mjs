@@ -4,12 +4,12 @@ import { resolve, join } from "node:path";
 export const DIAGNOSTIC_PROTOCOL_VERSION = "1";
 export const PROFILE_IDS = ["account-1", "account-2", "account-3"];
 export const SLOTS = [
-  { id: "account-1-spark", profileId: "account-1", model: "gpt-5.3-codex-spark" },
-  { id: "account-1-sol", profileId: "account-1", model: "gpt-5.6-sol" },
-  { id: "account-2-spark", profileId: "account-2", model: "gpt-5.3-codex-spark" },
-  { id: "account-2-sol", profileId: "account-2", model: "gpt-5.6-sol" },
-  { id: "account-3-spark", profileId: "account-3", model: "gpt-5.3-codex-spark" },
-  { id: "account-3-sol", profileId: "account-3", model: "gpt-5.6-sol" },
+  { id: "account-1-spark", profileId: "account-1", model: "gpt-6.3-astra" },
+  { id: "account-1-sol", profileId: "account-1", model: "gpt-6.2-sol" },
+  { id: "account-2-spark", profileId: "account-2", model: "gpt-6.3-astra" },
+  { id: "account-2-sol", profileId: "account-2", model: "gpt-6.2-sol" },
+  { id: "account-3-spark", profileId: "account-3", model: "gpt-6.3-astra" },
+  { id: "account-3-sol", profileId: "account-3", model: "gpt-6.2-sol" },
 ];
 
 const MAX_AUTH_BYTES = 1024 * 1024;

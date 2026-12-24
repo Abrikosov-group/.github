@@ -4,8 +4,8 @@ import { mkdir, open, readFile, rename, stat, writeFile } from "node:fs/promises
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
-export const PRIMARY_MODEL = "gpt-5.3-codex-spark";
-export const FALLBACK_MODEL = "gpt-5.6-sol";
+export const PRIMARY_MODEL = "gpt-6.3-astra";
+export const FALLBACK_MODEL = "gpt-6.2-sol";
 export const TERRA_MODEL = "gpt-5.6-terra";
 export const PROFILE_IDS = ["account-1", "account-2", "account-3"];
 export const PROFILE_LOCK_BUSY_CODE = 75;
@@ -195,7 +195,7 @@ export function codexInvocation({ model, profileRoot, profileId, workDir, schema
     "-c", 'web_search="disabled"',
     "--sandbox", "read-only", "--skip-git-repo-check", "--ephemeral", "--ignore-user-config", "--ignore-rules"];
   for (const feature of ["shell_tool", "apps", "plugins", "browser_use", "computer_use", "image_generation", "multi_agent", "skill_search"]) args.push("--disable", feature);
-  if (model === FALLBACK_MODEL) args.push("-c", 'service_tier="default"');
+  args.push("-c", 'service_tier="default"');
   args.push("--color", "never", "--json", "--cd", workDir, "--output-schema", schemaPath, "--output-last-message", resultPath, "-");
   return { args, env: cleanEnv, lockPath: isolatedProfile ? join(isolatedProfile, ".lock") : null };
 }
@@ -335,7 +335,7 @@ export async function runRound({ root, snapshot, fallbackEnabled, currentPR,
     const workDir = join(dir, "empty-workspace");
     await mkdir(workDir, { recursive: true, mode: 0o700 });
     const resultPath = join(dir, "review.json");
-    const record = { id, slot, profileId, model, reasoningEffort: "xhigh", serviceTier: model === FALLBACK_MODEL ? "default" : null, reason,
+    const record = { id, slot, profileId, model, reasoningEffort: "xhigh", serviceTier: "default", reason,
       timeoutMs, previousId: audit.attempts.at(-1)?.id ?? null, status: "reserved" };
     audit.attempts.push(record);
     if (reason) audit.fallbackReserved = true;

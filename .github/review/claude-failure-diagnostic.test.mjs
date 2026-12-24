@@ -105,18 +105,18 @@ test("failed Action saves diagnostic before cleanup without changing review stat
   assert.match(workflow.slice(upload, cleanup), /always\(\) && steps\.claude\.outcome == 'failure'/u);
   assert.match(workflow.slice(upload, cleanup), /diagnostic\/failure\.json/u);
   assert.match(workflow, /show_full_output: false/u);
-  assert.match(workflow, /Фактическая модель Opus 5\.5 не подтверждена/u);
+  assert.match(workflow, /Фактическая модель Opus 5\.6 не подтверждена/u);
   assert.ok(!workflow.slice(action, cleanup).includes("continue-on-error:"));
 });
 
 test("Action uses a compatible pinned CLI verified before receiving OAuth credentials", () => {
   const workflow = readFileSync(".github/workflows/review-all.yml", "utf8");
-  const preparation = workflow.indexOf("name: Подготовить закреплённый CLI Claude с поддержкой Opus 5.5");
+  const preparation = workflow.indexOf("name: Подготовить закреплённый CLI Claude с поддержкой Opus 5.6");
   const action = workflow.indexOf("id: claude\n");
   assert.ok(preparation > 0 && preparation < action);
   const install = workflow.slice(preparation, action);
   assert.match(install, /2\.1\.286\/linux-x64\/claude/u);
-  assert.match(install, /fe503f65c6289d59c23e5b21ae44f03583f997dd33a2cbfc75ab4f96fb8fc73f/u);
+  assert.match(install, /b4867406bbf4053e627d466a46dde08b509962e4f0cd240deefc08ed440617d5/u);
   assert.ok(install.indexOf("sha256sum --check --status") < install.indexOf('chmod 700'));
   assert.match(install, /2\.1\.286 \(Claude Code\)/u);
   assert.ok(!install.includes("secrets."));
@@ -125,11 +125,11 @@ test("Action uses a compatible pinned CLI verified before receiving OAuth creden
 
 test("installer rejects corrupted download and old version before model execution", () => {
   const workflow = readFileSync(".github/workflows/review-all.yml", "utf8");
-  const block = workflow.split("      - name: Подготовить закреплённый CLI Claude с поддержкой Opus 5.5")[1]
+  const block = workflow.split("      - name: Подготовить закреплённый CLI Claude с поддержкой Opus 5.6")[1]
     .split("      - name: Выполнить изолированное review-only ревью")[0];
   const original = block.split("        run: |\n")[1].split("\n")
     .map((line) => line.startsWith("          ") ? line.slice(10) : line).join("\n");
-  for (const [version, corrupt, expected] of [["2.1.286", false, 0], ["2.1.226", false, 1], ["2.1.286", true, 1]]) {
+  for (const [version, corrupt, expected] of [["2.1.358", false, 0], ["2.1.226", false, 1], ["2.1.358", true, 1]]) {
     const root = mkdtempSync(join(tmpdir(), "claude-install-test-"));
     try {
       mkdirSync(join(root, "mocks"));
@@ -140,7 +140,7 @@ test("installer rejects corrupted download and old version before model executio
       // macOS sha256sum lacks GNU long options; still verify the real payload hash.
       writeFileSync(join(root, "mocks/sha256sum"), '#!/bin/sh\n[ "$*" = "--check --status" ] || exit 1\nexec shasum -a 256 -c > /dev/null\n', { mode: 0o700 });
       // The isolated test substitutes the synthetic binary's hash, not source files.
-      const script = original.replace("fe503f65c6289d59c23e5b21ae44f03583f997dd33a2cbfc75ab4f96fb8fc73f",
+      const script = original.replace("b4867406bbf4053e627d466a46dde08b509962e4f0cd240deefc08ed440617d5",
         corrupt ? "0".repeat(64) : hash);
       const result = spawnSync("bash", ["-c", script], { encoding: "utf8", env: {
         ...process.env, PATH: `${join(root, "mocks")}:${process.env.PATH}`,

@@ -13,7 +13,7 @@ const SHA_PATTERN = /^[0-9a-f]{40}$/;
 const REPOSITORY_PATTERN = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const REVIEW_FINDINGS_PATTERN = /<!-- review-findings:P0=([0-9]+);P1=([0-9]+);P2=([0-9]+) -->/gu;
 const BINARY_COVERAGE_PATTERN = /<!-- review-binary-coverage:sha256=([0-9a-f]{64});files=([0-9]+) -->/gu;
-const OPUS_PROFILE_MARKER = "<!-- claude-profile:opus-5-5-xhigh-standard-v1 -->";
+const OPUS_PROFILE_MARKER = "<!-- claude-profile:opus-5-6-xhigh-standard-v1 -->";
 const REVIEW_MODELS = new Map([
   ["deepseek-flash", {
     displayName: "DeepSeek Flash",
@@ -30,13 +30,13 @@ const REVIEW_MODELS = new Map([
     marker: "claude-review",
     reviewer: "Claude",
   }],
-  ["claude-opus-5-5", {
-    displayName: "Claude Opus 5.5",
+  ["claude-opus-5-6", {
+    displayName: "Claude Opus 5.6",
     marker: "claude-review",
     reviewer: "Claude",
   }],
-  ["gpt-5.6-sol", {
-    displayName: "GPT-5.6 Sol",
+  ["gpt-6.2-sol", {
+    displayName: "GPT-6.2 Sol",
     marker: "codex-review",
     reviewer: "Codex",
   }],
@@ -45,8 +45,8 @@ const REVIEW_MODELS = new Map([
     marker: "codex-review",
     reviewer: "Codex",
   }],
-  ["gpt-5.3-codex-spark", {
-    displayName: "GPT-5.3-Codex-Spark",
+  ["gpt-6.3-astra", {
+    displayName: "GPT-6.3 Astra",
     marker: "codex-review",
     reviewer: "Codex",
   }],
@@ -393,8 +393,8 @@ export function buildReviewPayload(
     commit_id: headSha,
     body: [
       reviewMarker(baseSha, headSha, reviewModel),
-      ...(reviewModel === "claude-opus-5-5" ? [OPUS_PROFILE_MARKER] : []),
-      ...(reviewModel === "gpt-5.6-sol" ? ["<!-- codex-fallback-profile:sol-xhigh-standard-v1 -->"] : []),
+      ...(reviewModel === "claude-opus-5-6" ? [OPUS_PROFILE_MARKER] : []),
+      ...(reviewModel === "gpt-6.2-sol" ? ["<!-- codex-fallback-profile:sol-xhigh-standard-v1 -->"] : []),
       `<!-- review-findings:P0=${counts.P0};P1=${counts.P1};P2=${counts.P2} -->`,
       ...(binaryManifest === null
         ? []
@@ -403,7 +403,7 @@ export function buildReviewPayload(
       "",
       reviewModel === "deepseek-flash"
         ? "**Модель:** DeepSeek Flash, запрошенное усилие `max`, thinking включён. API принял параметры; отдельное подтверждение внутреннего усилия не возвращается."
-        : `**Модель:** ${model.displayName}, усилие \`xhigh\`${reviewModel === "gpt-5.6-sol" ? ", обычная скорость" : ""}.`,
+        : `**Модель:** ${model.displayName}, усилие \`xhigh\`${reviewModel === "gpt-6.2-sol" ? ", обычная скорость" : ""}.`,
       "",
       summary,
       ...unanchoredSection,
@@ -636,9 +636,9 @@ async function findExistingReview({
         review.user?.login === publisherLogin &&
         review.commit_id === headSha &&
         (review.body === marker || review.body?.startsWith(marker + "\n")) &&
-        (reviewModel !== "claude-opus-5-5" ||
+        (reviewModel !== "claude-opus-5-6" ||
           review.body.startsWith([marker, OPUS_PROFILE_MARKER, ""].join("\n"))) &&
-        (!marker.endsWith(":gpt-5.6-sol -->") || review.body.includes("<!-- codex-fallback-profile:sol-xhigh-standard-v1 -->")) &&
+        (!marker.endsWith(":gpt-6.2-sol -->") || review.body.includes("<!-- codex-fallback-profile:sol-xhigh-standard-v1 -->")) &&
         (latestReview === null || review.id > latestReview.id)
       ) {
         latestReview = review;
