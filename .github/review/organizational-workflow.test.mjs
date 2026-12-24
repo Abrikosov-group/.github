@@ -21,7 +21,7 @@ const organizationCaller = readFileSync(".github/workflows/review-all-trigger.ym
 const contributing = readFileSync("CONTRIBUTING.md", "utf8");
 const pullRequestTemplate = readFileSync(".github/pull_request_template.md", "utf8");
 const reviewedWorkflowSha = "ce8a887cbb97fd01afcc65384d34046431613dd9";
-const organizationWorkflowSha = "b2b7c1222fbacb3889b841ea60f233f932f81482";
+const organizationWorkflowSha = "b1172d4e62e14898ac9deaa56ed4e6ad42bee5f2";
 const reviewToolsAction = "Abrikosov-group/.github/.github/actions/review-tools@4fc9c20a6fdd12126fe04c105141cccdaee04ad2";
 const reviewToolsDigest = createHash("sha256")
   .update(readFileSync(".github/actions/review-tools/tools.sha256"))
@@ -596,7 +596,8 @@ test("центральный caller передаёт полный контрак
     "expected_codex_runner_name: sawabook-review-codex-179-198-117-215",
     "expected_claude_runner_name: sawabook-review-claude-179-198-117-215",
     "trusted_workflow_repository: Abrikosov-group/.github",
-    "claude_model: claude-opus-5-5",
+    "codex_model: gpt-6.3-astra",
+    "claude_model: claude-opus-5-6",
     `trusted_workflow_sha: ${organizationWorkflowSha}`,
     "codex_fallback_enabled: true",
     "deepseek_enabled: true",
