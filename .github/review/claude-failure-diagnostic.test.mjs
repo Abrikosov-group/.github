@@ -115,10 +115,10 @@ test("Action uses a compatible pinned CLI verified before receiving OAuth creden
   const action = workflow.indexOf("id: claude\n");
   assert.ok(preparation > 0 && preparation < action);
   const install = workflow.slice(preparation, action);
-  assert.match(install, /2\.1\.286\/linux-x64\/claude/u);
+  assert.match(install, /2\.1\.358\/linux-x64\/claude/u);
   assert.match(install, /b4867406bbf4053e627d466a46dde08b509962e4f0cd240deefc08ed440617d5/u);
   assert.ok(install.indexOf("sha256sum --check --status") < install.indexOf('chmod 700'));
-  assert.match(install, /2\.1\.286 \(Claude Code\)/u);
+  assert.match(install, /2\.1\.358 \(Claude Code\)/u);
   assert.ok(!install.includes("secrets."));
   assert.match(workflow.slice(action), /path_to_claude_code_executable:.*\/bin\/claude/u);
 });
