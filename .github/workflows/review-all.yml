@@ -1549,14 +1549,25 @@ jobs:
           coverage_marker="<!-- review-binary-coverage:sha256=${BINARY_MANIFEST_SHA256};files=${BINARY_FILES} -->"
           reviews="$(gh api --paginate --slurp "repos/${REPOSITORY}/pulls/${PR_NUMBER}/reviews?per_page=100")"
           old_marker="<!-- claude-review:${BASE_SHA}:${HEAD_SHA}:claude-opus-5-5 -->"
+          # Издатели b2b7c12 и aa7bc8a проверяли profile.json до публикации, но не ставили метку профиля.
           existing="$(jq -c --arg old_marker "${old_marker}" --arg marker "${marker}" --arg coverage_marker "${coverage_marker}" --arg login "${REVIEW_PUBLISHER_LOGIN}" \
-            '[.[][]? | select(
+            'def legacy_opus55:
+              (env.REPOSITORY == "Abrikosov-group/.github" or env.REPOSITORY == "Abrikosov-group/abrikosoff-academy") and
+              .user.login == "github-actions[bot]" and .user.id == 41898282 and .state == "COMMENTED" and
+              ((.body // "" | split("\n")) as $lines |
+                $lines[0] == $old_marker and
+                ($lines[1] // "" | test("^<!-- review-findings:P0=[0-9]+;P1=[0-9]+;P2=[0-9]+ -->$")) and
+                $lines[2] == $coverage_marker and
+                $lines[3:7] == ["### Ревью Claude", "", "**Модель:** Claude Opus 5.5, усилие `xhigh`.", ""] and
+                $lines[-1] == ("_Проверен commit `" + env.HEAD_SHA + "`._") and
+                ($lines[7:] | join("\n") | test("<!-- (claude-(review|profile)|review-(binary-coverage|findings)):") | not));
+            [.[][]? | select(
               .user.login == $login and .commit_id == env.HEAD_SHA and
               (((.body // "" | startswith($marker + "\n")) and
                 (env.CLAUDE_REVIEW_MODEL != "claude-opus-5-6" or
                  (.body // "" | startswith($marker + "\n<!-- claude-profile:opus-5-6-xhigh-standard-v1 -->\n")))) or
                 (env.CLAUDE_REVIEW_MODEL == "claude-opus-5-6" and
-                 (.body // "" | startswith($old_marker + "\n<!-- claude-profile:opus-5-5-xhigh-standard-v1 -->\n")))) and
+                 ((.body // "" | startswith($old_marker + "\n<!-- claude-profile:opus-5-5-xhigh-standard-v1 -->\n")) or legacy_opus55))) and
               (.body // "" | contains($coverage_marker))
             )] | sort_by(.id) | last // null' \
             <<< "${reviews}")"

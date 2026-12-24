@@ -2509,6 +2509,60 @@ test("Sol повторно используется только при opt-in �
   }
 });
 
+test("старый издатель Opus 5.5 без отдельной метки профиля сохраняет отзыв только для того же снимка", () => {
+  // Формат github-actions[bot] из .github#56 (отзыв 6498811051) и abrikosoff-academy#137.
+  const baseSha = "7c7f48b2f26ae0eecab9a57cd9d573bba3d01a16";
+  const headSha = "e7e20158473e54c1f5d8fefba24b75b27a494711";
+  const login = "github-actions[bot]";
+  const body = [
+    "<!-- claude-review:7c7f48b2f26ae0eecab9a57cd9d573bba3d01a16:e7e20158473e54c1f5d8fefba24b75b27a494711:claude-opus-5-5 -->",
+    "<!-- review-findings:P0=0;P1=0;P2=0 -->",
+    "<!-- review-binary-coverage:sha256=4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945;files=0 -->",
+    "### Ревью Claude",
+    "",
+    "**Модель:** Claude Opus 5.5, усилие `xhigh`.",
+    "",
+    "Существенных проблем не найдено.",
+    "",
+    "### Граница анализа бинарных файлов",
+    "",
+    "Исключённых бинарных файлов нет.",
+    "",
+    "_Проверен commit `e7e20158473e54c1f5d8fefba24b75b27a494711`._",
+  ].join("\n");
+  const review = { id: 6498811051, state: "COMMENTED", user: { login, id: 41898282 }, commit_id: headSha, body };
+  const run = (patch = {}, overrides = {}) => {
+    const result = executeRunScript({
+      stepName: "Не расходовать квоту повторно для того же снимка",
+      ghMock: markerGhMock,
+      env: { REPOSITORY: "Abrikosov-group/.github", PR_NUMBER: "56", BASE_SHA: baseSha, HEAD_SHA: headSha,
+        TRIGGER: "automatic", REVIEW_PUBLISHER_LOGIN: login, REUSE_EXISTING_REVIEWS: "true",
+        CLAUDE_REVIEW_MODEL: "claude-opus-5-6", MOCK_REVIEWS_JSON: JSON.stringify([[{ ...review, ...patch }]]),
+        ...overrides },
+    });
+    assert.equal(result.status, 0, result.stderr);
+    return result.outputs;
+  };
+  assert.match(run(), /^needed=false\nblocking_findings=0$/mu);
+  assert.match(run({ body: body.replace("P1=0", "P1=2") }, { REPOSITORY: academyRepository }),
+    /^needed=false\nblocking_findings=2$/mu);
+  for (const patch of [
+    { user: { login, id: 1 } }, { user: { login: "other", id: 41898282 } },
+    { state: "DISMISSED" }, { commit_id: baseSha },
+    { body: body.replace(baseSha, headSha) }, { body: body.replace(headSha, baseSha) },
+    { body: body.replace("xhigh", "high") }, { body: body.replace("5.5", "5.6") },
+    { body: body.replace("opus-5-5", "opus-5-6") }, { body: body.replace("P1=0", "P1=?") },
+    { body: body.replace("Существенных", "<!-- claude-profile:other -->\nСущественных") },
+    { body: body.replace("Существенных", binaryCoverageMarker(1) + "\nСущественных") },
+    { body: body.split("\n").slice(0, 3).join("\n") },
+  ]) assert.match(run(patch), /^needed=true$/mu, JSON.stringify(patch));
+  for (const env of [
+    { REPOSITORY: "Abrikosov-group/sawabook" }, { REVIEW_PUBLISHER_LOGIN: "other" },
+    { BINARY_FILES: "1" }, { BINARY_MANIFEST_SHA256: "a".repeat(64) },
+    { TRIGGER: "manual" }, { REUSE_EXISTING_REVIEWS: "false" },
+  ]) assert.match(run({}, env), /^needed=true$/mu, JSON.stringify(env));
+});
+
 test("повторный отзыв Opus требует издателя, commit_id и подтверждённого профиля", () => {
   const baseSha = "a".repeat(40), headSha = "b".repeat(40);
   const marker = `<!-- claude-review:${baseSha}:${headSha}:claude-opus-5-6 -->`;
