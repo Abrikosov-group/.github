@@ -82,7 +82,7 @@ test("unsupported Spark reserves exactly one Sol; same input, fresh directory, l
   assert.equal(audit.attempts[1].previousId, audit.attempts[0].id);
   assert.equal(audit.attempts[1].reasoningEffort, "xhigh");
   assert.equal(audit.attempts[1].serviceTier, "default");
-  assert.equal(audit.attempts[0].serviceTier, null);
+  assert.equal(audit.attempts[0].serviceTier, "default");
   assert.ok(h.checks() >= 6);
   await assert.rejects(runRound({ ...h.options, execute: h.success }), /EEXIST/u);
   assert.equal(h.calls.length, 2);
@@ -551,12 +551,12 @@ test("profile-specific invocation selects the isolated account home", () => {
   assert.equal(invocation.lockPath, "/profiles/account-2/.lock");
 });
 
-test("Spark preserves its original tier selection and both models retain the UTF-8 locale fallback", () => {
+test("Astra requests standard speed and both models retain the UTF-8 locale fallback", () => {
   for (const model of [PRIMARY_MODEL, FALLBACK_MODEL]) for (const lang of [undefined, "", "ru_RU.UTF-8"]) {
     const invocation = codexInvocation({ model, workDir: "/empty", schemaPath: "/schema", resultPath: "/result",
       env: { HOME: "/home/model", PATH: "/bin", RUNNER_TEMP: "/tmp", ...(lang === undefined ? {} : { LANG: lang }) } });
     assert.equal(invocation.env.LANG, lang || "C.UTF-8");
-    assert.equal(invocation.args.includes('service_tier="default"'), model === FALLBACK_MODEL);
+    assert.equal(invocation.args.includes('service_tier="default"'), true);
     assert.ok(!invocation.args.some(arg => /service_tier=.*priority/u.test(arg)));
   }
 });

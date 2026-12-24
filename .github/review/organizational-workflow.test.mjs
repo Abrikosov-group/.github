@@ -22,7 +22,7 @@ const contributing = readFileSync("CONTRIBUTING.md", "utf8");
 const pullRequestTemplate = readFileSync(".github/pull_request_template.md", "utf8");
 const reviewedWorkflowSha = "ce8a887cbb97fd01afcc65384d34046431613dd9";
 const organizationWorkflowSha = "b2b7c1222fbacb3889b841ea60f233f932f81482";
-const reviewToolsAction = "Abrikosov-group/.github/.github/actions/review-tools@17e12e0ac1d20e4c8f43fc809f925dfdcdeeb78f";
+const reviewToolsAction = "Abrikosov-group/.github/.github/actions/review-tools@4fc9c20a6fdd12126fe04c105141cccdaee04ad2";
 const reviewToolsDigest = createHash("sha256")
   .update(readFileSync(".github/actions/review-tools/tools.sha256"))
   .digest("hex");
@@ -116,9 +116,9 @@ function executeRunScript({
         CLAUDE_BINARY_MANIFEST_SHA256: emptyManifestHash,
         CLAUDE_REVIEW_MODEL: "claude-sonnet-5",
         CLAUDE_MODEL_LABEL: "Claude Sonnet 5",
-        CODEX_REQUESTED_MODEL: "gpt-5.3-codex-spark",
-        CODEX_MODEL_LABEL: "GPT-5.3-Codex-Spark",
-        CODEX_REQUESTED_MODEL_LABEL: "GPT-5.3-Codex-Spark",
+        CODEX_REQUESTED_MODEL: "gpt-6.3-astra",
+        CODEX_MODEL_LABEL: "GPT-6.3 Astra",
+        CODEX_REQUESTED_MODEL_LABEL: "GPT-6.3 Astra",
         CODEX_FALLBACK_ENABLED: "false",
         CODEX_ACCOUNT_PROFILE_ROOT: "",
         PROFILE_CHECK: "ok",
@@ -406,7 +406,7 @@ function statusEnv(overrides = {}) {
 }
 
 test("организационный workflow запускает только Codex и Claude", () => {
-  assert.match(codexController, /PRIMARY_MODEL = "gpt-5\.3-codex-spark"/u);
+  assert.match(codexController, /PRIMARY_MODEL = "gpt-6\.3-astra"/u);
   assert.match(workflow, /claude-sonnet-5/u);
   assert.doesNotMatch(workflow, /@codex review/u);
   assert.doesNotMatch(workflow, /\/gemini\s+review/iu);
@@ -420,7 +420,7 @@ test("Codex использует подписочный Spark xhigh на нас�
   assert.match(codexJob, /runs-on:\n\s+group: \$\{\{ inputs\.(?:codex_runner_group \|\| inputs\.)?review_runner_group \}\}\n\s+labels: \$\{\{ inputs\.codex_runner_label \}\}/u);
   assert.match(workflow, /EXPECTED_RUNNER_NAME: \$\{\{ inputs\.expected_codex_runner_name \}\}/u);
   assert.match(workflow, /codex login status/u);
-  assert.match(codexController, /PRIMARY_MODEL = "gpt-5\.3-codex-spark"/u);
+  assert.match(codexController, /PRIMARY_MODEL = "gpt-6\.3-astra"/u);
   assert.match(codexController, /model_reasoning_effort="xhigh"/u);
   assert.match(codexController, /web_search="disabled"/u);
   assert.match(workflow, /REVIEW_MODEL: \$\{\{ needs\.analyze-codex\.outputs\.review_model \}\}/u);
@@ -521,7 +521,7 @@ test("повторно используемый Codex не запускаетс�
       TRIGGER: "automatic", REVIEW_PUBLISHER_LOGIN: "github-actions[bot]", REUSE_EXISTING_REVIEWS: "true", DEEPSEEK_ENABLED: "true",
       MOCK_PR_JSON: prFixture({ baseSha, headSha }),
       MOCK_REVIEWS_JSON: JSON.stringify([[{ id: 101, commit_id: headSha, user: { login: "github-actions[bot]" },
-        body: `<!-- codex-review:${baseSha}:${headSha}:gpt-5.3-codex-spark -->\n<!-- review-findings:P0=0;P1=0;P2=0 -->\n${binaryCoverageMarker()}` }]]),
+        body: `<!-- codex-review:${baseSha}:${headSha}:gpt-6.3-astra -->\n<!-- review-findings:P0=0;P1=0;P2=0 -->\n${binaryCoverageMarker()}` }]]),
     },
   });
   assert.equal(result.status, 0, result.stderr);
@@ -758,8 +758,8 @@ test("в выражениях workflow используются только п�
   );
 });
 
-test("default Claude остаётся Sonnet 5; доверенный caller выбирает модель с xhigh", () => {
-  assert.match(workflow, /claude_model:[\s\S]*?default: claude-sonnet-5/u);
+test("по умолчанию Claude Opus 5.6 с усилием xhigh", () => {
+  assert.match(workflow, /claude_model:[\s\S]*?default: claude-opus-5-6/u);
   assert.match(workflow, /--model \$\{\{ inputs\.claude_model \}\}/u);
   assert.match(workflow, /--effort xhigh/u);
   assert.match(workflow, /REVIEW_MODEL: \$\{\{ inputs\.claude_model \}\}/u);
@@ -767,15 +767,15 @@ test("default Claude остаётся Sonnet 5; доверенный caller вы
   assert.doesNotMatch(workflow, /--max-turns/u);
 });
 
-test("Opus 5.5 принимается из доверенного caller, неизвестная модель отклоняется до GitHub API", () => {
+test("Opus 5.6 принимается из доверенного caller, неизвестная модель отклоняется до GitHub API", () => {
   const accepted = executeRunScript({
     stepName: "Проверить источник запуска",
     ghMock: contextGhMock,
     event: automaticEvent("b".repeat(40)),
-    env: contextEnv({ CLAUDE_REVIEW_MODEL: "claude-opus-5-5", EXPECTED_HEAD_SHA: "b".repeat(40), MOCK_PR_JSON: prFixture() }),
+    env: contextEnv({ CLAUDE_REVIEW_MODEL: "claude-opus-5-6", EXPECTED_HEAD_SHA: "b".repeat(40), MOCK_PR_JSON: prFixture() }),
   });
   assert.equal(accepted.status, 0, accepted.stderr);
-  assert.match(accepted.outputs, /claude_model_label=Claude Opus 5\.5/u);
+  assert.match(accepted.outputs, /claude_model_label=Claude Opus 5\.6/u);
   const rejected = executeRunScript({
     stepName: "Проверить источник запуска",
     ghMock: contextGhMock,
@@ -787,7 +787,7 @@ test("Opus 5.5 принимается из доверенного caller, неи
 
 const academyRepository = "Abrikosov-group/abrikosoff-academy";
 const sawabookRepository = "Abrikosov-group/sawabook";
-const academyProfile = { CODEX_REQUESTED_MODEL: "gpt-5.6-terra", CLAUDE_ENABLED: "false",
+const academyProfile = { CODEX_REQUESTED_MODEL: "gpt-6.3-astra", CLAUDE_ENABLED: "false",
   CODEX_FALLBACK_ENABLED: "false", CODEX_ACCOUNT_PROFILE_ROOT: "", DEEPSEEK_ENABLED: "false" };
 
 function checkProfile(repository, profile) {
@@ -805,13 +805,14 @@ function checkProfile(repository, profile) {
   return output[1];
 }
 
-test("Только Академия может использовать Terra и отключить Claude", () => {
+test("Академия использует Astra с Opus 5.6 или отключённым Claude", () => {
   assert.equal(checkProfile(academyRepository, academyProfile), "ok");
-  assert.equal(checkProfile(sawabookRepository, { CLAUDE_REVIEW_MODEL: "claude-opus-5-5" }), "ok");
+  assert.equal(checkProfile(academyRepository, { ...academyProfile, CLAUDE_ENABLED: "true", CLAUDE_REVIEW_MODEL: "claude-opus-5-6" }), "ok");
+  assert.equal(checkProfile(sawabookRepository, { CLAUDE_REVIEW_MODEL: "claude-opus-5-6" }), "ok");
   assert.equal(checkProfile("Abrikosov-group/project", {}), "ok");
   for (const overrides of [
     { CODEX_FALLBACK_ENABLED: "true" }, { CODEX_ACCOUNT_PROFILE_ROOT: "/profiles" },
-    { DEEPSEEK_ENABLED: "true" }, { CLAUDE_ENABLED: "true" }, { CODEX_REQUESTED_MODEL: "gpt-5.3-codex-spark" },
+    { DEEPSEEK_ENABLED: "true" }, { CLAUDE_ENABLED: "true" }, { CODEX_REQUESTED_MODEL: "gpt-5.6-terra" },
   ]) {
     assert.notEqual(checkProfile(academyRepository, { ...academyProfile, ...overrides }), "ok");
   }
@@ -829,20 +830,20 @@ test("Только Академия может использовать Terra и
 
 test("Opus сохраняет только подтверждённую модель; Sonnet и отсутствующее подтверждение отклоняются", () => {
   for (const [modelUsage, expectedStatus] of [
-    [{ "claude-opus-5-5": {} }, 0],
-    [{ "alias": { canonicalModel: "claude-opus-5-5" } }, 0],
+    [{ "claude-opus-5-6": {} }, 0],
+    [{ "alias": { canonicalModel: "claude-opus-5-6" } }, 0],
     [{ "claude-sonnet-5": {} }, 1],
-    [{ "claude-haiku-4-5": {}, "claude-opus-5-5": {} }, 1],
+    [{ "claude-haiku-4-5": {}, "claude-opus-5-6": {} }, 1],
     [{}, 1],
   ]) {
     const result = executeRunScript({
       stepName: "Сохранить результат Claude для доверенного издателя",
       ghMock: contextGhMock,
-      env: { REVIEW_JSON: '{"findings":[]}', CLAUDE_REVIEW_MODEL: "claude-opus-5-5" },
+      env: { REVIEW_JSON: '{"findings":[]}', CLAUDE_REVIEW_MODEL: "claude-opus-5-6" },
       files: { "execution.json": JSON.stringify([{ type: "result", modelUsage, result: "Не включать сырой вывод" }]) },
     });
     assert.equal(result.status, expectedStatus, result.stderr);
-    assert.equal(result.reviewProfile.requested_model, "claude-opus-5-5");
+    assert.equal(result.reviewProfile.requested_model, "claude-opus-5-6");
     assert.equal(result.reviewProfile.requested_effort, "xhigh");
     assert.equal(result.reviewProfile.fast, false);
     assert.equal(result.reviewProfile.automatic_fallback, false);
@@ -1781,7 +1782,7 @@ test("[11] два существующих маркера не запускаю�
     {
       id: 101,
       commit_id: headSha, user: { login: "github-actions[bot]" },
-      body: `<!-- codex-review:${baseSha}:${headSha}:gpt-5.3-codex-spark -->\n<!-- review-findings:P0=0;P1=0;P2=0 -->\n${binaryCoverageMarker()}`,
+      body: `<!-- codex-review:${baseSha}:${headSha}:gpt-6.3-astra -->\n<!-- review-findings:P0=0;P1=0;P2=0 -->\n${binaryCoverageMarker()}`,
     },
     {
       id: 102,
@@ -1852,8 +1853,8 @@ test("[11] два существующих маркера не запускаю�
   });
   assert.equal(finish.status, 0, finish.stderr);
   assert.match(finish.ghLog, /Двойное ИИ-ревью завершено/u);
-  assert.match(finish.ghLog, /GPT-5\.3-Codex-Spark.*актуальное ревью уже существует/u);
-  assert.match(finish.ghLog, /Claude Sonnet 5.*актуальное ревью уже существует/u);
+  assert.match(finish.ghLog, /GPT-6\.3 Astra.*актуальное ревью уже существует/u);
+  assert.match(finish.ghLog, /Claude.*актуальное ревью уже существует/u);
 });
 
 test("повторно использованное ревью с P0–P2 не может сделать gate зелёным", () => {
@@ -1863,7 +1864,7 @@ test("повторно использованное ревью с P0–P2 не �
     {
       id: 201,
       commit_id: headSha, user: { login: "github-actions[bot]" },
-      body: `<!-- codex-review:${baseSha}:${headSha}:gpt-5.3-codex-spark -->\n<!-- review-findings:P0=0;P1=1;P2=0 -->\n${binaryCoverageMarker()}`,
+      body: `<!-- codex-review:${baseSha}:${headSha}:gpt-6.3-astra -->\n<!-- review-findings:P0=0;P1=1;P2=0 -->\n${binaryCoverageMarker()}`,
     },
     {
       id: 202,
@@ -2021,7 +2022,7 @@ test("старое ревью без доверенных метрик запу�
       {
         id: 301,
         commit_id: headSha, user: { login: "github-actions[bot]" },
-        body: `<!-- codex-review:${baseSha}:${headSha}:gpt-5.3-codex-spark -->\n${binaryCoverageMarker()}`,
+        body: `<!-- codex-review:${baseSha}:${headSha}:gpt-6.3-astra -->\n${binaryCoverageMarker()}`,
       },
     ]]),
   };
@@ -2042,7 +2043,7 @@ test("повторяющиеся и небезопасные метрики не
   const cases = [
     {
       stepName: "Проверить дубликат и подготовить вход модели",
-      marker: `<!-- codex-review:${baseSha}:${headSha}:gpt-5.3-codex-spark -->`,
+      marker: `<!-- codex-review:${baseSha}:${headSha}:gpt-6.3-astra -->`,
       commandMocks: { git: gitHeadMock, node: codexInputNodeMock },
     },
     {
@@ -2090,7 +2091,7 @@ test("повторяющиеся и небезопасные метрики не
 test("из нескольких ручных ревью одного SHA gate берёт самое новое", () => {
   const baseSha = "a".repeat(40);
   const headSha = "b".repeat(40);
-  const codexMarker = `<!-- codex-review:${baseSha}:${headSha}:gpt-5.3-codex-spark -->`;
+  const codexMarker = `<!-- codex-review:${baseSha}:${headSha}:gpt-6.3-astra -->`;
   const codex = executeRunScript({
     stepName: "Проверить дубликат и подготовить вход модели",
     ghMock: markerGhMock,
@@ -2136,7 +2137,7 @@ test("[12] любой один маркер запускает только от
   const headSha = "b".repeat(40);
   const cases = [
     {
-      marker: `<!-- codex-review:${baseSha}:${headSha}:gpt-5.3-codex-spark -->\n<!-- review-findings:P0=0;P1=0;P2=0 -->\n${binaryCoverageMarker()}`,
+      marker: `<!-- codex-review:${baseSha}:${headSha}:gpt-6.3-astra -->\n<!-- review-findings:P0=0;P1=0;P2=0 -->\n${binaryCoverageMarker()}`,
       codexNeeded: "false",
       claudeNeeded: "true",
     },
@@ -2371,7 +2372,9 @@ test("пользовательская документация описывае
   assert.match(contributing, /реакц/u);
   assert.match(contributing, /статусн/u);
   assert.doesNotMatch(contributing, /\/review-claude/u);
-  assert.match(pullRequestTemplate, /GPT-5\.3-Codex-Spark и Claude Sonnet 5/u);
+  assert.match(contributing, /GPT-6\.3 Astra и Claude Opus 5\.6/u);
+  assert.match(contributing, /GPT-6\.2 Sol/u);
+  assert.match(pullRequestTemplate, /GPT-6\.3 Astra и Claude Opus 5\.6/u);
   assert.doesNotMatch(pullRequestTemplate, /Codex, Claude и Gemini/u);
 });
 
@@ -2484,6 +2487,7 @@ test("Terra распознаётся по первой строке опубли
     });
     assert.equal(result.status, 0, result.stderr);
     assert.match(result.outputs, new RegExp(`^needed=${needed}$`, "mu"));
+    if (!needed) assert.match(result.outputs, /^review_model=gpt-5\.6-terra$/mu);
   }
 });
 
@@ -2497,22 +2501,81 @@ test("Sol повторно используется только при opt-in �
         TRIGGER: "automatic", REVIEW_PUBLISHER_LOGIN: "github-actions[bot]", REUSE_EXISTING_REVIEWS: "true",
         CODEX_FALLBACK_ENABLED: enabled, MOCK_PR_JSON: prFixture({ baseSha, headSha }),
         MOCK_REVIEWS_JSON: JSON.stringify([[{ id: 110, commit_id: headSha, user: { login: "github-actions[bot]" },
-          body: [`<!-- codex-review:${baseSha}:${headSha}:gpt-5.6-sol -->`, profile, "<!-- review-findings:P0=0;P1=0;P2=0 -->", binaryCoverageMarker()].filter(Boolean).join("\n") }]]) },
+          body: [`<!-- codex-review:${baseSha}:${headSha}:gpt-6.2-sol -->`, profile, "<!-- review-findings:P0=0;P1=0;P2=0 -->", binaryCoverageMarker()].filter(Boolean).join("\n") }]]) },
     });
     assert.equal(result.status, 0, result.stderr);
     assert.match(result.outputs, enabled === "true" && profile ? /^needed=false$/mu : /^needed=true$/mu);
-    if (enabled === "true" && profile) assert.match(result.outputs, /^review_model=gpt-5.6-sol$/mu);
+    if (enabled === "true" && profile) assert.match(result.outputs, /^review_model=gpt-6.2-sol$/mu);
   }
+});
+
+test("старый издатель Opus 5.5 без отдельной метки профиля сохраняет отзыв только для того же снимка", () => {
+  // Формат github-actions[bot] из .github#56 (отзыв 6498811051) и abrikosoff-academy#137.
+  const baseSha = "7c7f48b2f26ae0eecab9a57cd9d573bba3d01a16";
+  const headSha = "e7e20158473e54c1f5d8fefba24b75b27a494711";
+  const login = "github-actions[bot]";
+  const body = [
+    "<!-- claude-review:7c7f48b2f26ae0eecab9a57cd9d573bba3d01a16:e7e20158473e54c1f5d8fefba24b75b27a494711:claude-opus-5-5 -->",
+    "<!-- review-findings:P0=0;P1=0;P2=0 -->",
+    "<!-- review-binary-coverage:sha256=4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945;files=0 -->",
+    "### Ревью Claude",
+    "",
+    "**Модель:** Claude Opus 5.5, усилие `xhigh`.",
+    "",
+    "Существенных проблем не найдено.",
+    "",
+    "### Граница анализа бинарных файлов",
+    "",
+    "Исключённых бинарных файлов нет.",
+    "",
+    "_Проверен commit `e7e20158473e54c1f5d8fefba24b75b27a494711`._",
+  ].join("\n");
+  const review = { id: 6498811051, state: "COMMENTED", user: { login, id: 41898282 }, commit_id: headSha, body };
+  const run = (patch = {}, overrides = {}) => {
+    const result = executeRunScript({
+      stepName: "Не расходовать квоту повторно для того же снимка",
+      ghMock: markerGhMock,
+      env: { REPOSITORY: "Abrikosov-group/.github", PR_NUMBER: "56", BASE_SHA: baseSha, HEAD_SHA: headSha,
+        TRIGGER: "automatic", REVIEW_PUBLISHER_LOGIN: login, REUSE_EXISTING_REVIEWS: "true",
+        CLAUDE_REVIEW_MODEL: "claude-opus-5-6", MOCK_REVIEWS_JSON: JSON.stringify([[{ ...review, ...patch }]]),
+        ...overrides },
+    });
+    assert.equal(result.status, 0, result.stderr);
+    return result.outputs;
+  };
+  assert.match(run(), /^needed=false\nblocking_findings=0$/mu);
+  assert.match(run({ body: body.replace("P1=0", "P1=2") }, { REPOSITORY: academyRepository }),
+    /^needed=false\nblocking_findings=2$/mu);
+  for (const patch of [
+    { user: { login, id: 1 } }, { user: { login: "other", id: 41898282 } },
+    { state: "DISMISSED" }, { commit_id: baseSha },
+    { body: body.replace(baseSha, headSha) }, { body: body.replace(headSha, baseSha) },
+    { body: body.replace("xhigh", "high") }, { body: body.replace("5.5", "5.6") },
+    { body: body.replace("opus-5-5", "opus-5-6") }, { body: body.replace("P1=0", "P1=?") },
+    { body: body.replace("Существенных", "<!-- claude-profile:other -->\nСущественных") },
+    { body: body.replace("Существенных", binaryCoverageMarker(1) + "\nСущественных") },
+    { body: body.split("\n").slice(0, 3).join("\n") },
+  ]) assert.match(run(patch), /^needed=true$/mu, JSON.stringify(patch));
+  for (const env of [
+    { REPOSITORY: "Abrikosov-group/sawabook" }, { REVIEW_PUBLISHER_LOGIN: "other" },
+    { BINARY_FILES: "1" }, { BINARY_MANIFEST_SHA256: "a".repeat(64) },
+    { TRIGGER: "manual" }, { REUSE_EXISTING_REVIEWS: "false" },
+  ]) assert.match(run({}, env), /^needed=true$/mu, JSON.stringify(env));
 });
 
 test("повторный отзыв Opus требует издателя, commit_id и подтверждённого профиля", () => {
   const baseSha = "a".repeat(40), headSha = "b".repeat(40);
-  const marker = `<!-- claude-review:${baseSha}:${headSha}:claude-opus-5-5 -->`;
-  const profile = "<!-- claude-profile:opus-5-5-xhigh-standard-v1 -->";
+  const marker = `<!-- claude-review:${baseSha}:${headSha}:claude-opus-5-6 -->`;
+  const profile = "<!-- claude-profile:opus-5-6-xhigh-standard-v1 -->";
   const body = [marker, profile, "<!-- review-findings:P0=0;P1=0;P2=0 -->", binaryCoverageMarker()].join("\n");
   const login = "github-actions[bot]";
   const trusted = { id: 11, user: { login }, commit_id: headSha, body };
+  const previous = { ...trusted, body: body.replaceAll("opus-5-6", "opus-5-5") };
   for (const [review, needed] of [
+    [previous, false],
+    [{ ...previous, user: { login: "other" } }, true],
+    [{ ...previous, commit_id: baseSha }, true],
+    [{ ...previous, body: previous.body.replace("opus-5-5-xhigh", "opus-5-6-xhigh") }, true],
     [trusted, false],
     [{ ...trusted, user: { login: "other" } }, true],
     [{ ...trusted, commit_id: baseSha }, true],
@@ -2523,7 +2586,7 @@ test("повторный отзыв Opus требует издателя, commit
       ghMock: markerGhMock,
       env: { REPOSITORY: "Abrikosov-group/sawabook", PR_NUMBER: "17", BASE_SHA: baseSha,
         HEAD_SHA: headSha, TRIGGER: "automatic", REVIEW_PUBLISHER_LOGIN: login,
-        REUSE_EXISTING_REVIEWS: "true", CLAUDE_REVIEW_MODEL: "claude-opus-5-5",
+        REUSE_EXISTING_REVIEWS: "true", CLAUDE_REVIEW_MODEL: "claude-opus-5-6",
         BINARY_FILES: "0", MOCK_REVIEWS_JSON: JSON.stringify([[review]]) },
     });
     assert.equal(result.status, 0, result.stderr);
@@ -2536,12 +2599,12 @@ test("итог показывает Sol и различает техническ
     BASE_SHA: "a".repeat(40), HEAD_SHA: "b".repeat(40), MODE: "all",
     RUN_URL: "https://github.com/Abrikosov-group/project/actions/runs/1", REVIEW_GATE_CONTEXT: "Двойное ИИ-ревью",
     CODEX_PREPARE_RESULT: "success", CODEX_REVIEW_NEEDED: "true", CODEX_ANALYZE_RESULT: "success", CODEX_PUBLISH_RESULT: "success",
-    CODEX_PUBLISHED_BLOCKING_FINDINGS: "0", CODEX_REVIEW_MODEL: "gpt-5.6-sol", CODEX_FALLBACK_USED: "true",
+    CODEX_PUBLISHED_BLOCKING_FINDINGS: "0", CODEX_REVIEW_MODEL: "gpt-6.2-sol", CODEX_FALLBACK_USED: "true",
     CLAUDE_ANALYZE_RESULT: "success", CLAUDE_REVIEW_NEEDED: "true", CLAUDE_PUBLISH_RESULT: "success", CLAUDE_PUBLISHED_BLOCKING_FINDINGS: "0" };
   const run = changes => executeRunScript({ stepName: "Показать результат обоих ревьюеров", ghMock: finishStatusGhMock, env: { ...common, ...changes } });
   const success = run({});
   assert.equal(success.status, 0, success.stderr);
-  assert.match(success.ghLog, /GPT-5\.6 Sol.*ревью опубликовано/u);
+  assert.match(success.ghLog, /GPT-6\.2 Sol.*ревью опубликовано/u);
   assert.match(success.ghLog, /state=success/u);
   const failure = run({ CODEX_ANALYZE_RESULT: "failure", CODEX_PUBLISH_RESULT: "skipped", CODEX_PUBLISHED_BLOCKING_FINDINGS: "" });
   assert.equal(failure.status, 0, failure.stderr);
@@ -2581,7 +2644,7 @@ test("review-claude при отключённой роли отклоняетс�
       env: contextEnv({ TRIGGER: "manual", EVENT_NAME: "issue_comment", EVENT_ACTION: "created",
         COMMENT_ID: "91", AUTHOR_ASSOCIATION: "MEMBER", COMMAND: comment.body,
         CALLER_REPOSITORY: repository, REPOSITORY: repository,
-        ...(enabled === "false" ? academyProfile : { CLAUDE_REVIEW_MODEL: "claude-opus-5-5" }),
+        ...(enabled === "false" ? academyProfile : { CLAUDE_REVIEW_MODEL: "claude-opus-5-6" }),
         MOCK_COMMENT_JSON: JSON.stringify(comment), MOCK_PR_JSON: prFixture({ headRepository: repository }) }) });
     assert.equal(result.status === 0, enabled === "true", result.stdout + result.stderr);
     if (enabled === "false") {
@@ -2617,7 +2680,7 @@ test("Codex без Claude: публикация и reuse успешны, сбо�
       CLAUDE_BINARY_SUMMARY: "Исключённых бинарных файлов нет.",
       PROFILE_CHECK: checkProfile(sawabookRepository, { CLAUDE_REVIEW_MODEL: "claude-sonnet-5" }) },
     { REPOSITORY: sawabookRepository, CLAUDE_ENABLED: "true",
-      PROFILE_CHECK: checkProfile(sawabookRepository, { CLAUDE_REVIEW_MODEL: "claude-opus-5-5" }) },
+      PROFILE_CHECK: checkProfile(sawabookRepository, { CLAUDE_REVIEW_MODEL: "claude-opus-5-6" }) },
 
     { CODEX_PREPARE_RESULT: "failure" }, { CODEX_ANALYZE_RESULT: "failure" },
     { CODEX_ANALYZE_RESULT: "cancelled" }, { CODEX_PUBLISH_RESULT: "skipped" },

@@ -93,9 +93,9 @@ name: Организационное двойное ИИ-ревью
         default: ""
         type: string
       codex_model:
-        description: Основная модель Codex. Terra используется в профиле Академии
+        description: Основная модель Codex. Astra с обычной скоростью
         required: false
-        default: gpt-5.3-codex-spark
+        default: gpt-6.3-astra
         type: string
       expected_claude_runner_name:
         description: Точное имя доверенного runner Claude
@@ -104,7 +104,7 @@ name: Организационное двойное ИИ-ревью
       claude_model:
         description: Модель Claude для ревью; задаётся доверенным caller
         required: false
-        default: claude-sonnet-5
+        default: claude-opus-5-6
         type: string
       claude_enabled:
         description: Выполнять независимое ревью Claude. Отключение разрешено только для профиля Академии
@@ -127,7 +127,7 @@ name: Организационное двойное ИИ-ревью
         default: ""
         type: string
       codex_fallback_enabled:
-        description: Однократный резерв GPT-5.6 Sol xhigh при техническом сбое Spark
+        description: Однократный резерв GPT-6.2 Sol xhigh при техническом сбое Astra
         required: false
         default: false
         type: boolean
@@ -249,14 +249,14 @@ jobs:
           fi
           case "${CLAUDE_REVIEW_MODEL}" in
             claude-sonnet-5) claude_model_label='Claude Sonnet 5' ;;
-            claude-opus-5-5) claude_model_label='Claude Opus 5.5' ;;
+            claude-opus-5-6) claude_model_label='Claude Opus 5.6' ;;
             *)
               echo "::error::Недопустимая модель Claude"
               exit 1
               ;;
           esac
           case "${CODEX_REQUESTED_MODEL}" in
-            gpt-5.3-codex-spark) codex_model_label='GPT-5.3-Codex-Spark' ;;
+            gpt-6.3-astra) codex_model_label='GPT-6.3 Astra' ;;
             gpt-5.6-terra) codex_model_label='GPT-5.6 Terra' ;;
             *) echo "::error::Недопустимая основная модель Codex"; exit 1 ;;
           esac
@@ -476,15 +476,16 @@ jobs:
 
           profile_check=ok
           if [[ "${REPOSITORY}" == 'Abrikosov-group/abrikosoff-academy' ]]; then
-            if [[ "${CODEX_REQUESTED_MODEL}" != 'gpt-5.6-terra' ||
+            if [[ "${CODEX_REQUESTED_MODEL}" != 'gpt-6.3-astra' ||
                   "${CODEX_FALLBACK_ENABLED}" != 'false' || -n "${CODEX_ACCOUNT_PROFILE_ROOT}" ||
-                  "${CLAUDE_ENABLED:-true}" != 'false' || "${DEEPSEEK_ENABLED:-false}" != 'false' ]]; then
-              profile_check='Академии требуется Terra без резерва, пула профилей и дополнительных моделей'
+                  ( "${CLAUDE_ENABLED:-true}" == 'true' && "${CLAUDE_REVIEW_MODEL}" != 'claude-opus-5-6' ) ||
+                  "${DEEPSEEK_ENABLED:-false}" != 'false' ]]; then
+              profile_check='Академии требуется Astra без резерва, пула профилей и DeepSeek. При включении Claude требуется Opus 5.6'
             fi
           elif [[ "${CLAUDE_ENABLED:-true}" != 'true' ]]; then
             profile_check='Для этого репозитория требуется независимое ревью Claude'
-          elif [[ "${REPOSITORY}" == 'Abrikosov-group/sawabook' && "${CLAUDE_REVIEW_MODEL}" != 'claude-opus-5-5' ]]; then
-            profile_check='Для Sawabook требуется Claude Opus 5.5'
+          elif [[ "${REPOSITORY}" == 'Abrikosov-group/sawabook' && "${CLAUDE_REVIEW_MODEL}" != 'claude-opus-5-6' ]]; then
+            profile_check='Для Sawabook требуется Claude Opus 5.6'
           elif [[ "${CODEX_REQUESTED_MODEL}" == 'gpt-5.6-terra' ]]; then
             profile_check='Профиль Terra разрешён только для Академии'
           fi
@@ -761,9 +762,9 @@ jobs:
           persist-credentials: false
 
       - name: Получить доверенную утилиту подготовки входа
-        uses: Abrikosov-group/.github/.github/actions/review-tools@17e12e0ac1d20e4c8f43fc809f925dfdcdeeb78f
+        uses: Abrikosov-group/.github/.github/actions/review-tools@4fc9c20a6fdd12126fe04c105141cccdaee04ad2
         with:
-          manifest-sha256: 9d5dfe9f2e0f93628e9825b8bafc6abe4c8a39f98632f413da3b8ce4e5d6c453
+          manifest-sha256: 73fb378a52cdc76ca64edf35de01d3be00112b4edbf3acd85b9289a3de5776dd
 
       - name: Проверить дубликат и подготовить вход модели
         id: input
@@ -845,20 +846,25 @@ jobs:
           codex_needed=true
           if [[ "${TRIGGER}" != "manual" && "${REUSE_EXISTING_REVIEWS}" == "true" ]]; then
             marker="<!-- codex-review:${BASE_SHA}:${HEAD_SHA}:${CODEX_REQUESTED_MODEL} -->"
-            fallback_marker="<!-- codex-review:${BASE_SHA}:${HEAD_SHA}:gpt-5.6-sol -->"
+            fallback_marker="<!-- codex-review:${BASE_SHA}:${HEAD_SHA}:gpt-6.2-sol -->"
+            old_primary=gpt-5.3-codex-spark
+            if [[ "${REPOSITORY}" == 'Abrikosov-group/abrikosoff-academy' ]]; then old_primary=gpt-5.6-terra; fi
+            old_marker="<!-- codex-review:${BASE_SHA}:${HEAD_SHA}:${old_primary} -->"
+            old_fallback="<!-- codex-review:${BASE_SHA}:${HEAD_SHA}:gpt-5.6-sol -->"
             coverage_marker="<!-- review-binary-coverage:sha256=${binary_manifest_sha256};files=${binary_files} -->"
             reviews="$(gh api --paginate --slurp "repos/${REPOSITORY}/pulls/${PR_NUMBER}/reviews?per_page=100")"
             existing="$(jq -c \
               --arg marker "${marker}" \
-              --arg fallback_marker "${fallback_marker}" \
+              --arg old_marker "${old_marker}" --arg old_fallback "${old_fallback}" --arg fallback_marker "${fallback_marker}" \
               --arg fallback_enabled "${CODEX_FALLBACK_ENABLED:-false}" \
               --arg coverage_marker "${coverage_marker}" \
               --arg login "${REVIEW_PUBLISHER_LOGIN}" \
               '[.[][]? | select(
                 .user.login == $login and .commit_id == env.HEAD_SHA and
-                (((.body // "") | startswith($marker + "\n")) or
+                ((.body // "") | startswith($marker + "\n") or startswith($old_marker + "\n") or
                   ($fallback_enabled == "true" and
-                   ((.body // "") | startswith($fallback_marker + "\n<!-- codex-fallback-profile:sol-xhigh-standard-v1 -->\n")))) and
+                    (startswith($fallback_marker + "\n<!-- codex-fallback-profile:sol-xhigh-standard-v1 -->\n") or
+                     startswith($old_fallback + "\n<!-- codex-fallback-profile:sol-xhigh-standard-v1 -->\n")))) and
                 ((.body // "") | contains($coverage_marker))
               )] | sort_by(.id) | last // null' \
               <<< "${reviews}")"
@@ -876,10 +882,7 @@ jobs:
                 add |
                 select(. <= 9007199254740991)
               ' <<< "${existing}")"; then
-                review_model="${CODEX_REQUESTED_MODEL}"
-                if jq -e --arg marker "${fallback_marker}" '(.body // "") | startswith($marker + "\n")' <<< "${existing}" > /dev/null; then
-                  review_model='gpt-5.6-sol'
-                fi
+                review_model="$(jq -er '.body | split("\n")[0] | split(":")[-1] | split(" ")[0]' <<< "${existing}")"
                 echo "review_model=${review_model}" >> "${GITHUB_OUTPUT}"
                 codex_needed=false
                 echo "blocking_findings=${blocking_findings}" >> "${GITHUB_OUTPUT}"
@@ -1039,9 +1042,9 @@ jobs:
           test "${RUNNER_NAME}" = "${EXPECTED_RUNNER_NAME}"
 
       - name: Получить доверенный контроллер DeepSeek
-        uses: Abrikosov-group/.github/.github/actions/review-tools@17e12e0ac1d20e4c8f43fc809f925dfdcdeeb78f
+        uses: Abrikosov-group/.github/.github/actions/review-tools@4fc9c20a6fdd12126fe04c105141cccdaee04ad2
         with:
-          manifest-sha256: 9d5dfe9f2e0f93628e9825b8bafc6abe4c8a39f98632f413da3b8ce4e5d6c453
+          manifest-sha256: 73fb378a52cdc76ca64edf35de01d3be00112b4edbf3acd85b9289a3de5776dd
       - name: Подготовить Node.js
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
@@ -1104,9 +1107,9 @@ jobs:
           test "${RUNNER_NAME}" = "${EXPECTED_RUNNER_NAME}"
 
       - name: Получить доверенный издатель DeepSeek
-        uses: Abrikosov-group/.github/.github/actions/review-tools@17e12e0ac1d20e4c8f43fc809f925dfdcdeeb78f
+        uses: Abrikosov-group/.github/.github/actions/review-tools@4fc9c20a6fdd12126fe04c105141cccdaee04ad2
         with:
-          manifest-sha256: 9d5dfe9f2e0f93628e9825b8bafc6abe4c8a39f98632f413da3b8ce4e5d6c453
+          manifest-sha256: 73fb378a52cdc76ca64edf35de01d3be00112b4edbf3acd85b9289a3de5776dd
       - name: Подготовить Node.js
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
@@ -1334,9 +1337,9 @@ jobs:
           path: .review-output/codex
 
       - name: Получить доверенный издатель версии workflow
-        uses: Abrikosov-group/.github/.github/actions/review-tools@17e12e0ac1d20e4c8f43fc809f925dfdcdeeb78f
+        uses: Abrikosov-group/.github/.github/actions/review-tools@4fc9c20a6fdd12126fe04c105141cccdaee04ad2
         with:
-          manifest-sha256: 9d5dfe9f2e0f93628e9825b8bafc6abe4c8a39f98632f413da3b8ce4e5d6c453
+          manifest-sha256: 73fb378a52cdc76ca64edf35de01d3be00112b4edbf3acd85b9289a3de5776dd
 
       - name: Опубликовать атомарное ревью Codex
         id: publish
@@ -1424,9 +1427,9 @@ jobs:
           fi
 
       - name: Получить доверенную утилиту подготовки входа
-        uses: Abrikosov-group/.github/.github/actions/review-tools@17e12e0ac1d20e4c8f43fc809f925dfdcdeeb78f
+        uses: Abrikosov-group/.github/.github/actions/review-tools@4fc9c20a6fdd12126fe04c105141cccdaee04ad2
         with:
-          manifest-sha256: 9d5dfe9f2e0f93628e9825b8bafc6abe4c8a39f98632f413da3b8ce4e5d6c453
+          manifest-sha256: 73fb378a52cdc76ca64edf35de01d3be00112b4edbf3acd85b9289a3de5776dd
 
       - name: Подготовить безопасный вход
         id: input
@@ -1545,12 +1548,26 @@ jobs:
           marker="<!-- claude-review:${BASE_SHA}:${HEAD_SHA}:${CLAUDE_REVIEW_MODEL} -->"
           coverage_marker="<!-- review-binary-coverage:sha256=${BINARY_MANIFEST_SHA256};files=${BINARY_FILES} -->"
           reviews="$(gh api --paginate --slurp "repos/${REPOSITORY}/pulls/${PR_NUMBER}/reviews?per_page=100")"
-          existing="$(jq -c --arg marker "${marker}" --arg coverage_marker "${coverage_marker}" --arg login "${REVIEW_PUBLISHER_LOGIN}" \
-            '[.[][]? | select(
+          old_marker="<!-- claude-review:${BASE_SHA}:${HEAD_SHA}:claude-opus-5-5 -->"
+          # Издатели b2b7c12 и aa7bc8a проверяли profile.json до публикации, но не ставили метку профиля.
+          existing="$(jq -c --arg old_marker "${old_marker}" --arg marker "${marker}" --arg coverage_marker "${coverage_marker}" --arg login "${REVIEW_PUBLISHER_LOGIN}" \
+            'def legacy_opus55:
+              (env.REPOSITORY == "Abrikosov-group/.github" or env.REPOSITORY == "Abrikosov-group/abrikosoff-academy") and
+              .user.login == "github-actions[bot]" and .user.id == 41898282 and .state == "COMMENTED" and
+              ((.body // "" | split("\n")) as $lines |
+                $lines[0] == $old_marker and
+                ($lines[1] // "" | test("^<!-- review-findings:P0=[0-9]+;P1=[0-9]+;P2=[0-9]+ -->$")) and
+                $lines[2] == $coverage_marker and
+                $lines[3:7] == ["### Ревью Claude", "", "**Модель:** Claude Opus 5.5, усилие `xhigh`.", ""] and
+                $lines[-1] == ("_Проверен commit `" + env.HEAD_SHA + "`._") and
+                ($lines[7:] | join("\n") | test("<!-- (claude-(review|profile)|review-(binary-coverage|findings)):") | not));
+            [.[][]? | select(
               .user.login == $login and .commit_id == env.HEAD_SHA and
-              (.body // "" | startswith($marker + "\n")) and
-              (env.CLAUDE_REVIEW_MODEL != "claude-opus-5-5" or
-                (.body // "" | startswith($marker + "\n<!-- claude-profile:opus-5-5-xhigh-standard-v1 -->\n"))) and
+              (((.body // "" | startswith($marker + "\n")) and
+                (env.CLAUDE_REVIEW_MODEL != "claude-opus-5-6" or
+                 (.body // "" | startswith($marker + "\n<!-- claude-profile:opus-5-6-xhigh-standard-v1 -->\n")))) or
+                (env.CLAUDE_REVIEW_MODEL == "claude-opus-5-6" and
+                 ((.body // "" | startswith($old_marker + "\n<!-- claude-profile:opus-5-5-xhigh-standard-v1 -->\n")) or legacy_opus55))) and
               (.body // "" | contains($coverage_marker))
             )] | sort_by(.id) | last // null' \
             <<< "${reviews}")"
@@ -1636,7 +1653,7 @@ jobs:
           fi
           echo "allowed_bots=$(sed 's/\[bot\]//g' <<< "${TRUSTED_AUTOMATIC_BOT_LOGINS}")" >> "${GITHUB_OUTPUT}"
 
-      - name: Подготовить закреплённый CLI Claude с поддержкой Opus 5.5
+      - name: Подготовить закреплённый CLI Claude с поддержкой Opus 5.6
         if: steps.existing.outputs.needed == 'true'
         shell: bash
         env:
@@ -1648,19 +1665,21 @@ jobs:
           mkdir -p "${REVIEW_ROOT}/bin"
           curl --proto '=https' --tlsv1.2 --fail --silent --show-error --location \
             --max-time 120 --retry 2 \
-            https://downloads.claude.ai/claude-code-releases/2.1.286/linux-x64/claude \
+            https://downloads.claude.ai/claude-code-releases/2.1.358/linux-x64/claude \
             --output "${cli_path}"
           printf '%s  %s\n' \
-            fe503f65c6289d59c23e5b21ae44f03583f997dd33a2cbfc75ab4f96fb8fc73f \
+            b4867406bbf4053e627d466a46dde08b509962e4f0cd240deefc08ed440617d5 \
             "${cli_path}" | sha256sum --check --status
           chmod 700 "${cli_path}"
-          test "$("${cli_path}" --version)" = '2.1.286 (Claude Code)'
+          test "$("${cli_path}" --version)" = '2.1.358 (Claude Code)'
 
       - name: Выполнить изолированное review-only ревью
         if: steps.existing.outputs.needed == 'true'
         id: claude
         uses: anthropics/claude-code-action@6b082c41935b4c8a3b8b0ef85ba4ba4d9eeb8975 # v1
         env:
+          CLAUDE_CODE_DISABLE_FAST_MODE: "1"
+          CLAUDE_CODE_NO_MODEL_FALLBACK: "1"
           ANTHROPIC_DEFAULT_HAIKU_MODEL: ${{ inputs.claude_model }}
         with:
           path_to_claude_code_executable: ${{ runner.temp }}/claude-review-${{ github.run_id }}-${{ github.run_attempt }}/bin/claude
@@ -1759,9 +1778,9 @@ jobs:
              requested_effort:"xhigh", fast:false, automatic_fallback:false}
           ' > "${output_dir}/profile.json"
           jq -c . "${output_dir}/profile.json"
-          if [[ "${CLAUDE_REVIEW_MODEL}" == claude-opus-5-5 ]] &&
-             ! jq -e '.actual_models == ["claude-opus-5-5"]' "${output_dir}/profile.json" > /dev/null; then
-            echo "::error::Фактическая модель Opus 5.5 не подтверждена; ревью не будет опубликовано"
+          if [[ "${CLAUDE_REVIEW_MODEL}" == claude-opus-5-6 ]] &&
+             ! jq -e '.actual_models == ["claude-opus-5-6"]' "${output_dir}/profile.json" > /dev/null; then
+            echo "::error::Фактическая модель Opus 5.6 не подтверждена; ревью не будет опубликовано"
             exit 1
           fi
 
@@ -1831,9 +1850,9 @@ jobs:
           persist-credentials: false
 
       - name: Получить доверенные утилиты из организации
-        uses: Abrikosov-group/.github/.github/actions/review-tools@17e12e0ac1d20e4c8f43fc809f925dfdcdeeb78f
+        uses: Abrikosov-group/.github/.github/actions/review-tools@4fc9c20a6fdd12126fe04c105141cccdaee04ad2
         with:
-          manifest-sha256: 9d5dfe9f2e0f93628e9825b8bafc6abe4c8a39f98632f413da3b8ce4e5d6c453
+          manifest-sha256: 73fb378a52cdc76ca64edf35de01d3be00112b4edbf3acd85b9289a3de5776dd
 
       - name: Получить вход, который анализировал Claude
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
@@ -1934,10 +1953,10 @@ jobs:
           REVIEW_PUBLISHER_LOGIN: ${{ needs.start-status.outputs.publisher_login }}
         run: |
           set -euo pipefail
-          if [[ "${REVIEW_MODEL}" == claude-opus-5-5 ]]; then
+          if [[ "${REVIEW_MODEL}" == claude-opus-5-6 ]]; then
             jq -e '
-              .requested_model == "claude-opus-5-5" and
-              .actual_models == ["claude-opus-5-5"] and
+              .requested_model == "claude-opus-5-6" and
+              .actual_models == ["claude-opus-5-6"] and
               .requested_effort == "xhigh" and .fast == false and .automatic_fallback == false
             ' "${REVIEW_PROFILE_FILE}" > /dev/null
           fi
@@ -2083,8 +2102,14 @@ jobs:
           fi
 
           codex_model_label="${CODEX_REQUESTED_MODEL_LABEL}"
-          if [[ "${CODEX_REVIEW_MODEL:-}" == "gpt-5.6-sol" ]]; then
+          if [[ "${CODEX_REVIEW_MODEL:-}" == "gpt-6.2-sol" ]]; then
+            codex_model_label='GPT-6.2 Sol'
+          elif [[ "${CODEX_REVIEW_MODEL:-}" == "gpt-5.6-sol" ]]; then
             codex_model_label='GPT-5.6 Sol'
+          elif [[ "${CODEX_REVIEW_MODEL:-}" == "gpt-5.3-codex-spark" ]]; then
+            codex_model_label='GPT-5.3-Codex-Spark'
+          elif [[ "${CODEX_REVIEW_MODEL:-}" == "gpt-5.6-terra" ]]; then
+            codex_model_label='GPT-5.6 Terra'
           fi
           codex_ok=false
           if [[ "${MODE}" == "claude" ]]; then
@@ -2117,7 +2142,7 @@ jobs:
             claude_line="- ❌ ${CLAUDE_MODEL_LABEL} (\`xhigh\`) — анализ завершился ошибкой"
           elif [[ "${CLAUDE_REVIEW_NEEDED}" == "false" ]]; then
             claude_ok=true
-            claude_line="- ✅ ${CLAUDE_MODEL_LABEL} (\`xhigh\`) — актуальное ревью уже существует"
+            claude_line="- ✅ Claude - актуальное ревью уже существует, модель указана в исходном отзыве"
           elif [[ "${CLAUDE_PUBLISH_RESULT}" == "success" ]]; then
             claude_ok=true
             claude_line="- ✅ ${CLAUDE_MODEL_LABEL} (\`xhigh\`) — ревью опубликовано"
