@@ -22,7 +22,7 @@ const contributing = readFileSync("CONTRIBUTING.md", "utf8");
 const pullRequestTemplate = readFileSync(".github/pull_request_template.md", "utf8");
 const reviewedWorkflowSha = "ce8a887cbb97fd01afcc65384d34046431613dd9";
 const organizationWorkflowSha = "b1172d4e62e14898ac9deaa56ed4e6ad42bee5f2";
-const reviewToolsAction = "Abrikosov-group/.github/.github/actions/review-tools@21575bc090952706f36a5f94159e139b9fb6427c";
+const reviewToolsAction = "Abrikosov-group/.github/.github/actions/review-tools@a159ff2d43c4ac52e35aceca7d9f2f602156095a";
 const reviewToolsDigest = createHash("sha256")
   .update(readFileSync(".github/actions/review-tools/tools.sha256"))
   .digest("hex");
@@ -780,6 +780,7 @@ test("Настройки выбираются один раз в context и пе
   assert.doesNotMatch(workflow.replace(context, ""), /vars\.REVIEW_|inputs\.(?:claude|codex)_model/u);
   for (const role of ["claude", "codex", "deepseek"]) {
     assert.ok(extractJob(workflow, "publish-" + role).includes("needs.analyze-" + role + ".outputs.profile_sha256"));
+    assert.ok(extractJob(workflow, "publish-" + role).includes("needs.analyze-" + role + ".outputs.analysis_attempt"));
   }
   assert.match(workflow, /--model \$\{\{ needs\.context\.outputs\.claude_model \}\}/u);
   assert.match(workflow, /--effort xhigh/u);
@@ -877,6 +878,18 @@ test("Claude сохраняет отдельное подтверждение, �
     assert.equal(result.reviewProfile.automatic_fallback, false);
     assert.equal(JSON.stringify(result.reviewProfile).includes("сырой вывод"), false);
   }
+});
+
+test("Модель первого хода не подтверждает автора последнего ответа без эха", () => {
+  const result = executeRunScript({
+    stepName: "Сохранить результат Claude для доверенного издателя", ghMock: contextGhMock,
+    env: { REVIEW_JSON: '{"findings":[]}', CLAUDE_REVIEW_MODEL: "requested" },
+    files: { "execution.json": JSON.stringify([{ type: "result", modelUsage: { earlier: {} } },
+      { type: "result", modelUsage: {} }]) },
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.reviewProfile.confirmed_model, null);
+  assert.equal(result.reviewProfile.warning, "unconfirmed");
 });
 
 test("стандартный caller Sonnet сохраняет прежнее поведение без обязательного modelUsage", () => {

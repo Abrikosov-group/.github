@@ -97,6 +97,7 @@ test("Смена версии и разные виды эха не запуск�
     [[{ type: "response.completed", response: { model: "new-version" } }], "new-version", "different"],
     [[{ type: "item.completed", model: "ignored" }, { type: "error", model: "ignored" }], null, "unconfirmed"],
     [[{ type: "turn.completed", model: "one" }, { type: "turn.completed", model: "two" }], null, "unconfirmed"],
+    [[{ type: "turn.completed", model: "one" }, { type: "turn.completed" }], null, "unconfirmed"],
   ]) {
     const h = await harness(t);
     const options = { ...h.options, primaryModel: "next_X.1", fallbackModel: "other-id",
@@ -111,6 +112,10 @@ test("Смена версии и разные виды эха не запуск�
       GITHUB_REPOSITORY: snapshot.repository, PR_NUMBER: "1", REVIEW_CODEX_MODEL: "changed-before-publish" };
     const report = await readFile(join(h.root, "output/review.json"));
     const proof = verifyProfile(report, env);
+    const retry = { ...env, GITHUB_RUN_ATTEMPT: "2", REVIEW_ANALYSIS_ATTEMPT: "1" };
+    assert.deepEqual(verifyProfile(report, retry), proof);
+    assert.throws(() => verifyProfile(report, { ...retry, REVIEW_ANALYSIS_ATTEMPT: "2" }));
+    assert.throws(() => verifyProfile(report, { ...retry, GITHUB_RUN_ID: "70" }));
     assert.equal(proof.requested_model, "next_X.1");
     assert.equal(proof.confirmed_model, confirmed);
     assert.equal(proof.warning, warning);
@@ -120,6 +125,13 @@ test("Смена версии и разные виды эха не запуск�
     }
     assert.throws(() => verifyProfile("{}", env));
   }
+});
+
+test("Короткая модель не разрешает резерв по части слова или имени другой модели", () => {
+  const reason = message => fallbackReason({ code: 1, model: "a", events: JSON.stringify({ type: "error", message }) });
+  assert.equal(reason("The parameter is not supported"), null);
+  assert.equal(reason("The 'aa' model is not available."), null);
+  assert.equal(reason("The 'a' model is not supported."), "primary_model_unavailable");
 });
 
 test("Пустой, ошибочный или совпадающий резерв не порождает повтор запроса", async t => {

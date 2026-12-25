@@ -783,9 +783,9 @@ jobs:
           persist-credentials: false
 
       - name: Получить доверенную утилиту подготовки входа
-        uses: Abrikosov-group/.github/.github/actions/review-tools@21575bc090952706f36a5f94159e139b9fb6427c
+        uses: Abrikosov-group/.github/.github/actions/review-tools@a159ff2d43c4ac52e35aceca7d9f2f602156095a
         with:
-          manifest-sha256: 109e796c664744c56227c5b6d9558d1aa84a91b2b105487c2ec6838ccd636b61
+          manifest-sha256: dca914135f30a780532ff06381f26267c6a21e8fa9cb7ac18bd5f4390db2df99
 
       - name: Проверить дубликат и подготовить вход модели
         id: input
@@ -1015,6 +1015,7 @@ jobs:
       pull-requests: read
     outputs:
       state: ${{ steps.review.outputs.state }}
+      analysis_attempt: ${{ github.run_attempt }}
       profile_sha256: ${{ steps.review.outputs.profile_sha256 }}
     steps:
       - name: Проверить доверенный Runner оркестрации
@@ -1029,9 +1030,9 @@ jobs:
           test "${RUNNER_NAME}" = "${EXPECTED_RUNNER_NAME}"
 
       - name: Получить доверенный контроллер DeepSeek
-        uses: Abrikosov-group/.github/.github/actions/review-tools@21575bc090952706f36a5f94159e139b9fb6427c
+        uses: Abrikosov-group/.github/.github/actions/review-tools@a159ff2d43c4ac52e35aceca7d9f2f602156095a
         with:
-          manifest-sha256: 109e796c664744c56227c5b6d9558d1aa84a91b2b105487c2ec6838ccd636b61
+          manifest-sha256: dca914135f30a780532ff06381f26267c6a21e8fa9cb7ac18bd5f4390db2df99
       - name: Подготовить Node.js
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
@@ -1095,9 +1096,9 @@ jobs:
           test "${RUNNER_NAME}" = "${EXPECTED_RUNNER_NAME}"
 
       - name: Получить доверенный издатель DeepSeek
-        uses: Abrikosov-group/.github/.github/actions/review-tools@21575bc090952706f36a5f94159e139b9fb6427c
+        uses: Abrikosov-group/.github/.github/actions/review-tools@a159ff2d43c4ac52e35aceca7d9f2f602156095a
         with:
-          manifest-sha256: 109e796c664744c56227c5b6d9558d1aa84a91b2b105487c2ec6838ccd636b61
+          manifest-sha256: dca914135f30a780532ff06381f26267c6a21e8fa9cb7ac18bd5f4390db2df99
       - name: Подготовить Node.js
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
@@ -1111,7 +1112,7 @@ jobs:
       - name: Получить отдельный отчёт DeepSeek
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: deepseek-review-output-${{ github.run_id }}-${{ github.run_attempt }}
+          name: deepseek-review-output-${{ github.run_id }}-${{ needs.analyze-deepseek.outputs.analysis_attempt }}
           path: .review-output/deepseek
       - name: Получить токен доверенного издателя
         if: inputs.review_gate_app_client_id != ''
@@ -1126,6 +1127,7 @@ jobs:
           PR_NUMBER: ${{ inputs.pr_number }}
           BASE_SHA: ${{ needs.context.outputs.base_sha }}
           HEAD_SHA: ${{ needs.context.outputs.head_sha }}
+          REVIEW_ANALYSIS_ATTEMPT: ${{ needs.analyze-deepseek.outputs.analysis_attempt }}
           REVIEW_PROFILE_SHA256: ${{ needs.analyze-deepseek.outputs.profile_sha256 }}
           DEEPSEEK_INPUT: ${{ github.workspace }}/.review-input/codex
           DEEPSEEK_OUTPUT: ${{ github.workspace }}/.review-output/deepseek
@@ -1142,6 +1144,7 @@ jobs:
       labels: ${{ inputs.codex_runner_label }}
     timeout-minutes: ${{ inputs.codex_fallback_enabled && 45 || 25 }}
     outputs:
+      analysis_attempt: ${{ github.run_attempt }}
       profile_sha256: ${{ steps.analyze.outputs.profile_sha256 }}
       review_model: ${{ steps.analyze.outputs.review_model }}
       fallback_used: ${{ steps.analyze.outputs.fallback_used }}
@@ -1332,9 +1335,9 @@ jobs:
           path: .review-output/codex
 
       - name: Получить доверенный издатель версии workflow
-        uses: Abrikosov-group/.github/.github/actions/review-tools@21575bc090952706f36a5f94159e139b9fb6427c
+        uses: Abrikosov-group/.github/.github/actions/review-tools@a159ff2d43c4ac52e35aceca7d9f2f602156095a
         with:
-          manifest-sha256: 109e796c664744c56227c5b6d9558d1aa84a91b2b105487c2ec6838ccd636b61
+          manifest-sha256: dca914135f30a780532ff06381f26267c6a21e8fa9cb7ac18bd5f4390db2df99
 
       - name: Опубликовать атомарное ревью Codex
         id: publish
@@ -1347,6 +1350,7 @@ jobs:
           REVIEW_ROLE: codex
           CODEX_FALLBACK_ENABLED: ${{ inputs.codex_fallback_enabled }}
           REVIEW_PROFILE_FILE: ${{ github.workspace }}/.review-output/codex/profile.json
+          REVIEW_ANALYSIS_ATTEMPT: ${{ needs.analyze-codex.outputs.analysis_attempt }}
           REVIEW_PROFILE_SHA256: ${{ needs.analyze-codex.outputs.profile_sha256 }}
           REVIEW_JSON_FILE: ${{ github.workspace }}/.review-output/codex/review.json
           DIFF_PATH: ${{ github.workspace }}/.review-input/codex/pull-request.diff
@@ -1372,6 +1376,7 @@ jobs:
       issues: read
       pull-requests: read
     outputs:
+      analysis_attempt: ${{ github.run_attempt }}
       profile_sha256: ${{ steps.profile.outputs.profile_sha256 }}
       review_needed: ${{ steps.existing.outputs.needed }}
       blocking_findings: ${{ steps.existing.outputs.blocking_findings }}
@@ -1426,9 +1431,9 @@ jobs:
           fi
 
       - name: Получить доверенную утилиту подготовки входа
-        uses: Abrikosov-group/.github/.github/actions/review-tools@21575bc090952706f36a5f94159e139b9fb6427c
+        uses: Abrikosov-group/.github/.github/actions/review-tools@a159ff2d43c4ac52e35aceca7d9f2f602156095a
         with:
-          manifest-sha256: 109e796c664744c56227c5b6d9558d1aa84a91b2b105487c2ec6838ccd636b61
+          manifest-sha256: dca914135f30a780532ff06381f26267c6a21e8fa9cb7ac18bd5f4390db2df99
 
       - name: Подготовить безопасный вход
         id: input
@@ -1799,9 +1804,9 @@ jobs:
           persist-credentials: false
 
       - name: Получить доверенные утилиты из организации
-        uses: Abrikosov-group/.github/.github/actions/review-tools@21575bc090952706f36a5f94159e139b9fb6427c
+        uses: Abrikosov-group/.github/.github/actions/review-tools@a159ff2d43c4ac52e35aceca7d9f2f602156095a
         with:
-          manifest-sha256: 109e796c664744c56227c5b6d9558d1aa84a91b2b105487c2ec6838ccd636b61
+          manifest-sha256: dca914135f30a780532ff06381f26267c6a21e8fa9cb7ac18bd5f4390db2df99
 
       - name: Получить вход, который анализировал Claude
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
@@ -1894,6 +1899,7 @@ jobs:
           BASE_SHA: ${{ needs.context.outputs.base_sha }}
           HEAD_SHA: ${{ needs.context.outputs.head_sha }}
           REVIEW_ROLE: claude
+          REVIEW_ANALYSIS_ATTEMPT: ${{ needs.analyze-claude.outputs.analysis_attempt }}
           REVIEW_PROFILE_SHA256: ${{ needs.analyze-claude.outputs.profile_sha256 }}
           REVIEW_PROFILE_FILE: ${{ github.workspace }}/.review-output/claude/profile.json
           REVIEW_JSON_FILE: ${{ github.workspace }}/.review-output/claude/review.json

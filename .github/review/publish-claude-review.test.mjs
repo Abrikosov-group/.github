@@ -875,6 +875,8 @@ test("После смены настроек до доставки и возвр
     REVIEW_JSON: JSON.stringify(validReview()), DIFF_PATH: diff, GITHUB_OUTPUT: output });
   assert.ok(reviews[0].body.startsWith(reviewMarker(BASE_SHA, HEAD_SHA, OTHER)));
   assert.match(reviews[0].body, /P1=1/u);
+  reviews.unshift({ ...old, id: 3, body: reviewMarker(BASE_SHA, HEAD_SHA, OTHER) + "\nУстарело" },
+    { ...old, id: 4, body: legacy.replace(binaryCoverageMarker(), binaryCoverageMarker().replace(/[a-f0-9]{64}/u, "d".repeat(64))) });
   await runMainWithFetch(fake, { profile: STANDARD, FORCE_REVIEW: "false",
     REVIEW_CLAUDE_MODEL: STANDARD.requested_model, GITHUB_OUTPUT: output });
   assert.equal(posts, 1);
