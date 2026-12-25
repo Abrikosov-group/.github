@@ -783,9 +783,9 @@ jobs:
           persist-credentials: false
 
       - name: Получить доверенную утилиту подготовки входа
-        uses: Abrikosov-group/.github/.github/actions/review-tools@a159ff2d43c4ac52e35aceca7d9f2f602156095a
+        uses: Abrikosov-group/.github/.github/actions/review-tools@0ea04d48c2c2a9796e83b114d756487e8f77c761
         with:
-          manifest-sha256: dca914135f30a780532ff06381f26267c6a21e8fa9cb7ac18bd5f4390db2df99
+          manifest-sha256: a4366db13f16d1c49e40e83fcb0b1e2e9576fdb2bbeed6b3fcca33d1d1352a55
 
       - name: Проверить дубликат и подготовить вход модели
         id: input
@@ -1030,9 +1030,9 @@ jobs:
           test "${RUNNER_NAME}" = "${EXPECTED_RUNNER_NAME}"
 
       - name: Получить доверенный контроллер DeepSeek
-        uses: Abrikosov-group/.github/.github/actions/review-tools@a159ff2d43c4ac52e35aceca7d9f2f602156095a
+        uses: Abrikosov-group/.github/.github/actions/review-tools@0ea04d48c2c2a9796e83b114d756487e8f77c761
         with:
-          manifest-sha256: dca914135f30a780532ff06381f26267c6a21e8fa9cb7ac18bd5f4390db2df99
+          manifest-sha256: a4366db13f16d1c49e40e83fcb0b1e2e9576fdb2bbeed6b3fcca33d1d1352a55
       - name: Подготовить Node.js
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
@@ -1096,9 +1096,9 @@ jobs:
           test "${RUNNER_NAME}" = "${EXPECTED_RUNNER_NAME}"
 
       - name: Получить доверенный издатель DeepSeek
-        uses: Abrikosov-group/.github/.github/actions/review-tools@a159ff2d43c4ac52e35aceca7d9f2f602156095a
+        uses: Abrikosov-group/.github/.github/actions/review-tools@0ea04d48c2c2a9796e83b114d756487e8f77c761
         with:
-          manifest-sha256: dca914135f30a780532ff06381f26267c6a21e8fa9cb7ac18bd5f4390db2df99
+          manifest-sha256: a4366db13f16d1c49e40e83fcb0b1e2e9576fdb2bbeed6b3fcca33d1d1352a55
       - name: Подготовить Node.js
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
@@ -1335,9 +1335,9 @@ jobs:
           path: .review-output/codex
 
       - name: Получить доверенный издатель версии workflow
-        uses: Abrikosov-group/.github/.github/actions/review-tools@a159ff2d43c4ac52e35aceca7d9f2f602156095a
+        uses: Abrikosov-group/.github/.github/actions/review-tools@0ea04d48c2c2a9796e83b114d756487e8f77c761
         with:
-          manifest-sha256: dca914135f30a780532ff06381f26267c6a21e8fa9cb7ac18bd5f4390db2df99
+          manifest-sha256: a4366db13f16d1c49e40e83fcb0b1e2e9576fdb2bbeed6b3fcca33d1d1352a55
 
       - name: Опубликовать атомарное ревью Codex
         id: publish
@@ -1431,9 +1431,9 @@ jobs:
           fi
 
       - name: Получить доверенную утилиту подготовки входа
-        uses: Abrikosov-group/.github/.github/actions/review-tools@a159ff2d43c4ac52e35aceca7d9f2f602156095a
+        uses: Abrikosov-group/.github/.github/actions/review-tools@0ea04d48c2c2a9796e83b114d756487e8f77c761
         with:
-          manifest-sha256: dca914135f30a780532ff06381f26267c6a21e8fa9cb7ac18bd5f4390db2df99
+          manifest-sha256: a4366db13f16d1c49e40e83fcb0b1e2e9576fdb2bbeed6b3fcca33d1d1352a55
 
       - name: Подготовить безопасный вход
         id: input
@@ -1804,9 +1804,9 @@ jobs:
           persist-credentials: false
 
       - name: Получить доверенные утилиты из организации
-        uses: Abrikosov-group/.github/.github/actions/review-tools@a159ff2d43c4ac52e35aceca7d9f2f602156095a
+        uses: Abrikosov-group/.github/.github/actions/review-tools@0ea04d48c2c2a9796e83b114d756487e8f77c761
         with:
-          manifest-sha256: dca914135f30a780532ff06381f26267c6a21e8fa9cb7ac18bd5f4390db2df99
+          manifest-sha256: a4366db13f16d1c49e40e83fcb0b1e2e9576fdb2bbeed6b3fcca33d1d1352a55
 
       - name: Получить вход, который анализировал Claude
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0

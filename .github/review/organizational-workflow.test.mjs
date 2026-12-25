@@ -22,7 +22,7 @@ const contributing = readFileSync("CONTRIBUTING.md", "utf8");
 const pullRequestTemplate = readFileSync(".github/pull_request_template.md", "utf8");
 const reviewedWorkflowSha = "ce8a887cbb97fd01afcc65384d34046431613dd9";
 const organizationWorkflowSha = "b1172d4e62e14898ac9deaa56ed4e6ad42bee5f2";
-const reviewToolsAction = "Abrikosov-group/.github/.github/actions/review-tools@a159ff2d43c4ac52e35aceca7d9f2f602156095a";
+const reviewToolsAction = "Abrikosov-group/.github/.github/actions/review-tools@0ea04d48c2c2a9796e83b114d756487e8f77c761";
 const reviewToolsDigest = createHash("sha256")
   .update(readFileSync(".github/actions/review-tools/tools.sha256"))
   .digest("hex");

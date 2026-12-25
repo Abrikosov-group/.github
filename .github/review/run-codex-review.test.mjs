@@ -132,6 +132,18 @@ test("Короткая модель не разрешает резерв по ч
   assert.equal(reason("The parameter is not supported"), null);
   assert.equal(reason("The 'aa' model is not available."), null);
   assert.equal(reason("The 'a' model is not supported."), "primary_model_unavailable");
+  const check = error => fallbackReason({ code: 1, model: "demo-model",
+    events: JSON.stringify({ type: "turn.failed", error }) });
+  assert.equal(check({ message: "Model not found: demo-model" }), "primary_model_unavailable");
+  assert.equal(check({ message: "Model not found: demo-model.v2" }), null);
+  for (const code of ["model_not_found", "model_not_available", "unsupported_model"]) {
+    const message = "Project X does not have access to model demo-model.";
+    assert.equal(check({ code, message }), "primary_model_unavailable");
+    assert.equal(check({ code, message, model: "different" }), null);
+    assert.equal(check({ code, message: message + "v2" }), null);
+    assert.equal(check({ code, message: "No model name" }), null);
+    assert.equal(check({ code, message, status: 403 }), null);
+  }
 });
 
 test("Пустой, ошибочный или совпадающий резерв не порождает повтор запроса", async t => {
