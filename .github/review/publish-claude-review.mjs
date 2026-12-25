@@ -2,6 +2,10 @@ import { createHash } from "node:crypto";
 import { appendFileSync, readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
+import { modelId, verifyProfile } from "./review-profile.mjs";
+import { latestReview, markerPrefix, reviewMarker, trustedBinaryCoverage, trustedReviewBlockingFindings } from "./review-history.mjs";
+export { reviewMarker, trustedBinaryCoverage, trustedReviewBlockingFindings };
+
 const MAX_FINDINGS = 20;
 const MAX_PATH_LENGTH = 512;
 const MAX_BINARY_PATH_LENGTH = 16_384;
@@ -11,46 +15,7 @@ const MAX_DIFF_BYTES = 50 * 1024 * 1024;
 const PRIORITIES = new Set(["P0", "P1", "P2"]);
 const SHA_PATTERN = /^[0-9a-f]{40}$/;
 const REPOSITORY_PATTERN = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
-const REVIEW_FINDINGS_PATTERN = /<!-- review-findings:P0=([0-9]+);P1=([0-9]+);P2=([0-9]+) -->/gu;
-const BINARY_COVERAGE_PATTERN = /<!-- review-binary-coverage:sha256=([0-9a-f]{64});files=([0-9]+) -->/gu;
-const OPUS_PROFILE_MARKER = "<!-- claude-profile:opus-5-6-xhigh-standard-v1 -->";
-const REVIEW_MODELS = new Map([
-  ["deepseek-flash", {
-    displayName: "DeepSeek Flash",
-    marker: "deepseek-review-max-v1",
-    reviewer: "DeepSeek",
-  }],
-  ["claude-sonnet-5", {
-    displayName: "Claude Sonnet 5",
-    marker: "claude-review",
-    reviewer: "Claude",
-  }],
-  ["claude-opus-5", {
-    displayName: "Claude Opus 5",
-    marker: "claude-review",
-    reviewer: "Claude",
-  }],
-  ["claude-opus-5-6", {
-    displayName: "Claude Opus 5.6",
-    marker: "claude-review",
-    reviewer: "Claude",
-  }],
-  ["gpt-6.2-sol", {
-    displayName: "GPT-6.2 Sol",
-    marker: "codex-review",
-    reviewer: "Codex",
-  }],
-  ["gpt-5.6-terra", {
-    displayName: "GPT-5.6 Terra",
-    marker: "codex-review",
-    reviewer: "Codex",
-  }],
-  ["gpt-6.3-astra", {
-    displayName: "GPT-6.3 Astra",
-    marker: "codex-review",
-    reviewer: "Codex",
-  }],
-]);
+const reviewers = { claude: "Claude", codex: "Codex", deepseek: "DeepSeek" };
 const CONTROL_CHARACTER_PATTERN = /[\u0000-\u0008\u000b-\u001f\u007f]/u;
 const INVISIBLE_UNICODE_PATTERN = /\p{Cf}/gu;
 const UNSAFE_BINARY_PATH_PATTERN = /[\u0000-\u001f\u007f"\\`<>\p{Cf}]/u;
@@ -342,27 +307,30 @@ export function partitionFindingAnchors(findings, diff) {
   return { anchored, unanchored };
 }
 
-export function reviewMarker(baseSha, headSha, reviewModel) {
-  if (!SHA_PATTERN.test(baseSha) || !SHA_PATTERN.test(headSha)) {
-    throw new Error("Base SHA и Head SHA должны быть полными commit SHA.");
-  }
-  if (!REVIEW_MODELS.has(reviewModel)) {
-    throw new Error(
-      `REVIEW_MODEL должен быть одной из поддерживаемых моделей: ${[...REVIEW_MODELS.keys()].join(", ")}.`,
-    );
-  }
-  return `<!-- ${REVIEW_MODELS.get(reviewModel).marker}:${baseSha}:${headSha}:${reviewModel} -->`;
+function profileSummary(profile) {
+  const confirmed = modelId(profile.confirmed_model);
+  const observed = profile.actual_models?.filter(modelId).slice(0, 16) ?? [];
+  const effort = profile.role === "deepseek"
+    ? "Запрошенное усилие `max`, thinking включён. Внутреннее усилие отдельно не подтверждено."
+    : "Запрошенное усилие `xhigh`, обычная скорость.";
+  const warning = !confirmed
+    ? "⚠️ Модель автора не подтверждена." + (observed.length ? " В метаданных встречаются " + observed.join(", ") + "." : "")
+    : confirmed !== profile.requested_model ? "⚠️ Подтверждённая модель отличается от запрошенной." : "";
+  return [
+    `**Запрошенная модель** \`${profile.requested_model}\`${profile.automatic_fallback ? " (резерв Codex)" : ""}.`,
+    ...(confirmed ? [`**Подтверждённая модель** \`${confirmed}\`.`] : []),
+    effort, warning,
+  ].filter(Boolean).join(" ");
 }
 
 export function buildReviewPayload(
   review,
   baseSha,
   headSha,
-  reviewModel,
+  profile,
   { unanchoredFindings = [], binaryManifest = null } = {},
 ) {
-  const model = REVIEW_MODELS.get(reviewModel);
-  reviewMarker(baseSha, headSha, reviewModel);
+  reviewMarker(baseSha, headSha, profile);
   const allFindings = [...review.findings, ...unanchoredFindings];
   const counts = { P0: 0, P1: 0, P2: 0 };
   for (const finding of allFindings) {
@@ -392,18 +360,14 @@ export function buildReviewPayload(
   return {
     commit_id: headSha,
     body: [
-      reviewMarker(baseSha, headSha, reviewModel),
-      ...(reviewModel === "claude-opus-5-6" ? [OPUS_PROFILE_MARKER] : []),
-      ...(reviewModel === "gpt-6.2-sol" ? ["<!-- codex-fallback-profile:sol-xhigh-standard-v1 -->"] : []),
+      reviewMarker(baseSha, headSha, profile),
       `<!-- review-findings:P0=${counts.P0};P1=${counts.P1};P2=${counts.P2} -->`,
       ...(binaryManifest === null
         ? []
         : [`<!-- review-binary-coverage:sha256=${binaryManifest.binaryManifestSha256};files=${binaryManifest.files.length} -->`]),
-      `### Ревью ${model.reviewer}`,
+      `### Ревью ${reviewers[profile.role]}`,
       "",
-      reviewModel === "deepseek-flash"
-        ? "**Модель:** DeepSeek Flash, запрошенное усилие `max`, thinking включён. API принял параметры; отдельное подтверждение внутреннего усилия не возвращается."
-        : `**Модель:** ${model.displayName}, усилие \`xhigh\`${reviewModel === "gpt-6.2-sol" ? ", обычная скорость" : ""}.`,
+      profileSummary(profile),
       "",
       summary,
       ...unanchoredSection,
@@ -551,22 +515,11 @@ export function buildBinaryCoverageSection(manifest) {
   ];
 }
 
-export function trustedBinaryCoverage(review, manifest) {
-  if (typeof review?.body !== "string") {
-    return false;
-  }
-  const matches = [...review.body.matchAll(BINARY_COVERAGE_PATTERN)];
-  return matches.length === 1 &&
-    matches[0][1] === manifest.binaryManifestSha256 &&
-    Number.parseInt(matches[0][2], 10) === manifest.files.length;
-}
-
-export function buildStaleReviewBody(baseSha, headSha, reviewModel) {
-  const model = REVIEW_MODELS.get(reviewModel);
-  reviewMarker(baseSha, headSha, reviewModel);
+export function buildStaleReviewBody(baseSha, headSha, profile) {
+  reviewMarker(baseSha, headSha, profile);
   return [
-    reviewMarker(baseSha, headSha, reviewModel),
-    `### ⚠️ Ревью ${model.reviewer} устарело`,
+    reviewMarker(baseSha, headSha, profile),
+    `### ⚠️ Ревью ${reviewers[profile.role]} устарело`,
     "",
     "Head PR изменился во время публикации. Не используйте замечания этого ревью для текущей версии кода.",
     "",
@@ -582,14 +535,14 @@ function requireEnvironment(name) {
   return value;
 }
 
-function validateRequestContext({ repository, pullNumber, baseSha, headSha, reviewModel }) {
+function validateRequestContext({ repository, pullNumber, baseSha, headSha, role }) {
   if (!REPOSITORY_PATTERN.test(repository)) {
     throw new Error("GITHUB_REPOSITORY имеет недопустимый формат.");
   }
   if (!Number.isSafeInteger(pullNumber) || pullNumber < 1) {
     throw new Error("PR_NUMBER должен быть положительным целым числом.");
   }
-  reviewMarker(baseSha, headSha, reviewModel);
+  markerPrefix(baseSha, headSha, role);
 }
 
 async function githubRequest(path, { method = "GET", body, token } = {}) {
@@ -615,60 +568,22 @@ async function githubRequest(path, { method = "GET", body, token } = {}) {
   return responseText ? JSON.parse(responseText) : null;
 }
 
-async function findExistingReview({
-  repository,
-  pullNumber,
-  marker,
-  headSha,
-  reviewModel,
-  token,
-  publisherLogin = "github-actions[bot]",
-}) {
-  let latestReview = null;
+async function findExistingReview(context) {
+  const { repository, pullNumber, token } = context;
+  let latest = null;
   for (let page = 1; page <= 20; page += 1) {
     const reviews = await githubRequest(
       `/repos/${repository}/pulls/${pullNumber}/reviews?per_page=100&page=${page}`,
       { token },
     );
 
-    for (const review of reviews) {
-      if (
-        review.user?.login === publisherLogin &&
-        review.commit_id === headSha &&
-        (review.body === marker || review.body?.startsWith(marker + "\n")) &&
-        (reviewModel !== "claude-opus-5-6" ||
-          review.body.startsWith([marker, OPUS_PROFILE_MARKER, ""].join("\n"))) &&
-        (!marker.endsWith(":gpt-6.2-sol -->") || review.body.includes("<!-- codex-fallback-profile:sol-xhigh-standard-v1 -->")) &&
-        (latestReview === null || review.id > latestReview.id)
-      ) {
-        latestReview = review;
-      }
-    }
+    latest = latestReview(reviews, context, latest);
     if (reviews.length < 100) {
-      return latestReview;
+      return latest;
     }
   }
 
   throw new Error("Не удалось проверить идемпотентность: в PR больше 2000 ревью.");
-}
-
-export function trustedReviewBlockingFindings(review) {
-  if (typeof review?.body !== "string") {
-    return null;
-  }
-
-  const matches = [...review.body.matchAll(REVIEW_FINDINGS_PATTERN)];
-  if (matches.length !== 1) {
-    return null;
-  }
-
-  const counts = matches[0].slice(1).map((value) => Number.parseInt(value, 10));
-  if (counts.some((value) => !Number.isSafeInteger(value) || value < 0)) {
-    return null;
-  }
-
-  const total = counts.reduce((sum, value) => sum + value, 0);
-  return Number.isSafeInteger(total) ? total : null;
 }
 
 function writeWorkflowOutput(name, value) {
@@ -703,14 +618,15 @@ export async function reviewNeeded({
   pullNumber,
   baseSha,
   headSha,
-  reviewModel,
+  role,
+  fallbackEnabled = false,
   token,
   publisherLogin = "github-actions[bot]",
   forceReview = false,
   reviewDrafts = false,
   binaryManifest = null,
 }) {
-  validateRequestContext({ repository, pullNumber, baseSha, headSha, reviewModel });
+  validateRequestContext({ repository, pullNumber, baseSha, headSha, role });
 
   const pullRequest = await currentPullRequest({ repository, pullNumber, token });
   if (!pullRequestMatches(pullRequest, baseSha, headSha, reviewDrafts)) {
@@ -720,13 +636,13 @@ export async function reviewNeeded({
     return true;
   }
 
-  const marker = reviewMarker(baseSha, headSha, reviewModel);
   const existingReview = await findExistingReview({
     repository,
     pullNumber,
-    marker,
+    baseSha,
     headSha,
-    reviewModel,
+    role,
+    fallbackEnabled,
     token,
     publisherLogin,
   });
@@ -746,7 +662,8 @@ async function checkReviewNeededFromEnvironment() {
     pullNumber: Number.parseInt(rawPullNumber, 10),
     baseSha: requireEnvironment("BASE_SHA"),
     headSha: requireEnvironment("HEAD_SHA"),
-    reviewModel: requireEnvironment("REVIEW_MODEL"),
+    role: requireEnvironment("REVIEW_ROLE"),
+    fallbackEnabled: process.env.CODEX_FALLBACK_ENABLED === "true",
     token: requireEnvironment("GH_TOKEN"),
     publisherLogin: process.env.REVIEW_PUBLISHER_LOGIN ?? "github-actions[bot]",
     forceReview: process.env.FORCE_REVIEW === "true",
@@ -754,14 +671,14 @@ async function checkReviewNeededFromEnvironment() {
   });
 }
 
-export async function main() {
+export async function main(deepseekProfile) {
   const repository = requireEnvironment("GITHUB_REPOSITORY");
   const rawPullNumber = requireEnvironment("PR_NUMBER");
   const pullNumber = Number.parseInt(rawPullNumber, 10);
   const baseSha = requireEnvironment("BASE_SHA");
   const headSha = requireEnvironment("HEAD_SHA");
   const token = requireEnvironment("GH_TOKEN");
-  const reviewModel = requireEnvironment("REVIEW_MODEL");
+  const fallbackEnabled = process.env.CODEX_FALLBACK_ENABLED === "true";
   const publisherLogin = process.env.REVIEW_PUBLISHER_LOGIN ?? "github-actions[bot]";
   const forceReview = process.env.FORCE_REVIEW === "true";
   const reviewDrafts = process.env.REVIEW_DRAFTS === "true";
@@ -769,6 +686,9 @@ export async function main() {
     ? readFileSync(process.env.REVIEW_JSON_FILE, "utf8")
     : requireEnvironment("REVIEW_JSON");
   const review = validateReviewJson(rawReview);
+  if (deepseekProfile && deepseekProfile.role !== "deepseek") throw new Error("Неверная роль издателя DeepSeek.");
+  const profile = deepseekProfile ?? verifyProfile(rawReview);
+  const { role } = profile;
   const rawManifest = process.env.BINARY_MANIFEST_PATH
     ? readFileSync(process.env.BINARY_MANIFEST_PATH, "utf8")
     : requireEnvironment("BINARY_MANIFEST_JSON");
@@ -777,9 +697,8 @@ export async function main() {
   if (!/^[1-9]\d*$/u.test(rawPullNumber)) {
     throw new Error("PR_NUMBER должен быть положительным целым числом.");
   }
-  validateRequestContext({ repository, pullNumber, baseSha, headSha, reviewModel });
+  validateRequestContext({ repository, pullNumber, baseSha, headSha, role });
 
-  const marker = reviewMarker(baseSha, headSha, reviewModel);
   const initialPullRequest = await currentPullRequest({ repository, pullNumber, token });
   if (!pullRequestMatches(initialPullRequest, baseSha, headSha, reviewDrafts)) {
     console.log("PR закрыт, переведён в Draft без разрешения либо его Base или Head уже изменился; ревью не опубликовано.");
@@ -789,9 +708,10 @@ export async function main() {
   const existingReview = await findExistingReview({
     repository,
     pullNumber,
-    marker,
+    baseSha,
     headSha,
-    reviewModel,
+    role,
+    fallbackEnabled,
     token,
     publisherLogin,
   });
@@ -830,7 +750,7 @@ export async function main() {
       { findings: anchored },
       baseSha,
       headSha,
-      reviewModel,
+      profile,
       { unanchoredFindings: unanchored, binaryManifest },
     ),
     token,
@@ -843,7 +763,7 @@ export async function main() {
     }
     await githubRequest(`/repos/${repository}/pulls/${pullNumber}/reviews/${result.id}`, {
       method: "PUT",
-      body: { body: buildStaleReviewBody(baseSha, headSha, reviewModel) },
+      body: { body: buildStaleReviewBody(baseSha, headSha, profile) },
       token,
     });
     console.log(`Ревью ${result.html_url} помечено устаревшим после закрытия PR, перевода в Draft без разрешения либо изменения Base или Head SHA.`);

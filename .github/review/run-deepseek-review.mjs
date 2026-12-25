@@ -3,6 +3,7 @@ import { keychainCredential } from "./deepseek-keychain.mjs";
 import { resolve, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
+import { modelId, runContext, warnModel } from "./review-profile.mjs";
 import { completion, PROFILE, ReviewFailure } from "./deepseek-client.mjs";
 import { openSnapshot, sha256, SNAPSHOT_TOOLS } from "./deepseek-snapshot.mjs";
 import { reviewNeeded, validateBinaryManifest, validateReviewJson } from "./publish-claude-review.mjs";
@@ -19,7 +20,9 @@ export async function runReview({ kind, input, output, manifestPath, task = "rev
   if (outputRoot === inputRoot || outputRoot.startsWith(`${inputRoot}/`)) throw new ReviewFailure("output_inside_snapshot");
   // mkdir is the exclusive attempt reservation. Resumption cannot silently spend a second attempt.
   mkdirSync(outputRoot, { mode: 0o700 });
-  const result = { schemaVersion: 1, role: "DeepSeek", kind, requested: PROFILE,
+  const model = modelId(env.REVIEW_DEEPSEEK_MODEL ?? PROFILE.model);
+  const result = { schemaVersion: 1, role: "DeepSeek", kind, requested: { ...PROFILE, model },
+    ...(github ? { snapshot: runContext(env) } : {}),
     startedAt: new Date().toISOString(), state: "reserved", calls: [], accesses: [] };
   writeJson(join(outputRoot, "attempt.json"), result);
   let key = "";
@@ -41,7 +44,7 @@ export async function runReview({ kind, input, output, manifestPath, task = "rev
       if (github) {
         request = {
           repository: env.GITHUB_REPOSITORY, pullNumber: Number(env.PR_NUMBER),
-          baseSha: binaryManifest.baseSha, headSha: binaryManifest.headSha, reviewModel: PROFILE.model,
+          baseSha: binaryManifest.baseSha, headSha: binaryManifest.headSha, role: "deepseek",
           token: env.GH_TOKEN, publisherLogin: env.REVIEW_PUBLISHER_LOGIN,
           forceReview: env.FORCE_REVIEW === "true", reviewDrafts: env.REVIEW_DRAFTS === "true", binaryManifest,
         };
@@ -64,13 +67,15 @@ export async function runReview({ kind, input, output, manifestPath, task = "rev
         "Инструменты используют пути относительно input/, без этого префикса. Ты не можешь запускать программы, изменять файлы, " +
         "обращаться к сети или чужим отчётам. Укажи эти границы фактической проверки. Верни полный отчёт на русском с одним итогом: " + C2_VERDICTS.join(" / ") + ".";
     const messages = [{ role: "system", content: system }, { role: "user", content: prompt }];
+    if (!model) throw new ReviewFailure("invalid_model_configuration");
     key = await getKey();
     const signal = AbortSignal.timeout(deadlineMs);
     for (let call = 0; call < MAX_CALLS; call++) {
       snapshot.verify();
-      const response = await complete({ key, messages, signal, json: kind === "c3",
+      const response = await complete({ key, model, messages, signal, json: kind === "c3",
         ...(kind === "c2" ? { tools: SNAPSHOT_TOOLS } : {}) });
       result.calls.push(response.evidence);
+      warnModel("DeepSeek", response.evidence.warning);
       snapshot.verify();
       const { message, finishReason } = response;
       if (finishReason === "tool_calls") {
@@ -136,7 +141,9 @@ export async function main() {
     if (!values.keychain) return process.env.DEEPSEEK_API_KEY ?? "";
     return keychainCredential();
   } });
-  if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `state=${result.state}\n`);
+  if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT,
+    `state=${result.state}\nprofile_sha256=${sha256(readFileSync(join(values.output, "result.json")))}\n`);
+  if (result.failure === "invalid_model_configuration") console.warn("::warning::Не задана корректная модель DeepSeek.");
   console.log(JSON.stringify({ state: result.state, failure: result.failure, calls: result.calls.length }));
   // Missing review is explicit and advisory. Only a completed report is eligible for publication.
   if (!values.github && !["completed", "reused"].includes(result.state)) process.exitCode = 1;
