@@ -51,7 +51,6 @@ for (const [name, fetchImpl, expected] of [
   ["401", async () => new Response(`secret ${key}`, { status: 401 }), "provider_http_401"],
   ["429", async () => new Response(key, { status: 429 }), "provider_http_429"],
   ["network", async () => { throw new Error(key); }, "transport_unavailable"],
-  ["model", async () => Response.json(response({ model: "deepseek-v4-pro" })), "returned_model_mismatch"],
   ["truncated", async () => Response.json(response({ choices: [{ finish_reason: "length", message: {} }] })), "response_incomplete"],
   ["non-json", async () => new Response(key.slice(0, 5)), "response_invalid_json"],
   ["credential", async () => new Response(key), "credential_in_response"],
@@ -135,6 +134,35 @@ test("C3 preserves original prompt and binds accepted report to snapshot/model/p
   await assert.rejects(runReview(f), /EEXIST/u);
 });
 
+test("Другая или неподтверждённая модель DeepSeek сохраняет отчёт и отдельное предупреждение", async t => {
+  for (const [echo, expected] of [["served-other", "different"], [undefined, "unconfirmed"],
+    ["injected\nvalue", "unconfirmed"]]) {
+    const f = fixture(t);
+    const result = await runReview({ ...f, env: { REVIEW_DEEPSEEK_MODEL: "new.model" },
+      complete: args => completion({ ...args, fetchImpl: async (_url, options) => {
+        assert.equal(JSON.parse(options.body).model, "new.model");
+        return Response.json(response({ model: echo }));
+      } }) });
+    assert.equal(result.state, "completed");
+    assert.equal(result.calls.length, 1);
+    assert.equal(result.calls[0].warning, expected);
+    const profile = verifyEvidence(f.input, f.output, base, head);
+    assert.equal(profile.requested_model, "new.model");
+    assert.equal(profile.confirmed_model, echo === "served-other" ? echo : null);
+    assert.equal(profile.warning, expected);
+    assert.throws(() => verifyEvidence(f.input, f.output, base, base));
+    assert.throws(() => verifyEvidence(f.input, f.output, base, head, { REVIEW_PROFILE_SHA256: "0".repeat(64) }));
+  }
+});
+test("Непригодная настройка DeepSeek не расходует попытку API", async t => {
+  const f = fixture(t);
+  let credentials = 0;
+  const result = await runReview({ ...f, env: { REVIEW_DEEPSEEK_MODEL: "" },
+    getKey: async () => { credentials++; return key; } });
+  assert.equal(result.failure, "invalid_model_configuration");
+  assert.equal(credentials, 0);
+});
+
 test("C3 input snapshot mismatch stops before accessing credentials or API", async (t) => {
   const f = fixture(t); let credentials = 0;
   const result = await runReview({ ...f, env: { BASE_SHA: "c".repeat(40), HEAD_SHA: head }, getKey: async () => { credentials++; return key; } });
@@ -177,7 +205,7 @@ for (const scenario of ["already_published", "closed", "changed_during_review", 
     const request = { state: "open", draft: false, base: { sha: base }, head: { sha: head } };
     t.mock.method(globalThis, "fetch", async (url) => {
       if (url.includes("/reviews?")) return Response.json([{ id: 1, commit_id: head, user: { login: "github-actions[bot]" }, body:
-        `${reviewMarker(base, head, PROFILE.model)}\n<!-- review-findings:P0=0;P1=0;P2=0 -->\n<!-- review-binary-coverage:sha256=${sha256("[]")};files=0 -->` }]);
+        `${reviewMarker(base, head, { role: "deepseek", requested_model: PROFILE.model })}\n<!-- review-findings:P0=0;P1=0;P2=0 -->\n<!-- review-binary-coverage:sha256=${sha256("[]")};files=0 -->` }]);
       prReads++;
       if (scenario === "postcheck_failed" && generated) throw new Error("synthetic API error");
       return Response.json({ ...request,
@@ -209,9 +237,9 @@ test("C2 tool loop has a finite attempt budget and never starts a second dialogu
 });
 
 test("DeepSeek uses a separate max-profile marker and honest displayed effort", () => {
-  assert.match(reviewMarker(base, head, PROFILE.model), /deepseek-review-max-v1/u);
-  const payload = buildReviewPayload({ findings: [] }, base, head, PROFILE.model);
-  assert.match(payload.body, /запрошенное усилие `max`/u); assert.doesNotMatch(payload.body, /xhigh/u);
+  assert.match(reviewMarker(base, head, { role: "deepseek", requested_model: PROFILE.model }), /deepseek-review-max-v1/u);
+  const payload = buildReviewPayload({ findings: [] }, base, head, { role: "deepseek", requested_model: PROFILE.model });
+  assert.match(payload.body, /Запрошенное усилие `max`/u); assert.doesNotMatch(payload.body, /xhigh/u);
   assert.throws(() => validateReviewJson({ findings: [{ priority: "P1", path: "a.js", line: 1, side: "RIGHT", title: "Проверка секрета", body: `Утечка ключа ${key}` }] }), /секрет/u);
 });
 
@@ -230,4 +258,45 @@ test("Keychain C2 uses one fixed noninteractive client call and keeps credential
   assert.throws(() => keychainCredential({ ...options, execute: () => { calls++; return {status:1,stderr:key}; } }), error => error.code === "credential_unavailable" && !error.message.includes(key));
   assert.equal(calls,1);
   assert.throws(() => keychainCredential({ ...options, inspect: () => ({ ...fakeStat, mode: 0o755 }), execute: () => { throw Error("must not run"); } }));
+});
+
+test("DeepSeek проверяет квитанцию начатого запуска после изменения конфигурации", async t => {
+  const f = fixture(t);
+  const env = { GITHUB_REPOSITORY: "owner/repo", PR_NUMBER: "1", BASE_SHA: base, HEAD_SHA: head,
+    GITHUB_RUN_ID: "99", GITHUB_RUN_ATTEMPT: "1", FORCE_REVIEW: "true", REVIEW_DEEPSEEK_MODEL: "deepseek-A" };
+  t.mock.method(globalThis, "fetch", async () =>
+    Response.json({ state: "open", draft: false, base: { sha: base }, head: { sha: head } }));
+  const result = await runReview({ ...f, github: true, env });
+  assert.equal(result.state, "completed");
+  const path = join(f.output, "result.json");
+  const publish = { ...env, REVIEW_DEEPSEEK_MODEL: "deepseek-B", REVIEW_PROFILE_SHA256: sha256(readFileSync(path)) };
+  const proof = verifyEvidence(f.input, f.output, base, head, publish);
+  assert.equal(proof.requested_model, "deepseek-A");
+  assert.equal(proof.confirmed_model, PROFILE.model);
+  assert.equal(proof.warning, "different");
+  assert.throws(() => verifyEvidence(f.input, f.output, base, head, { ...publish, GITHUB_RUN_ID: "100" }));
+  for (const patch of [{ role: "Claude" }, { requested: { ...result.requested, reasoning_effort: "low" } },
+    { snapshotHash: "0".repeat(64) }]) {
+    writeFileSync(path, JSON.stringify({ ...result, ...patch }));
+    assert.throws(() => verifyEvidence(f.input, f.output, base, head, publish), /Повреждён/u);
+    assert.throws(() => verifyEvidence(f.input, f.output, base, head,
+      { ...publish, REVIEW_PROFILE_SHA256: sha256(readFileSync(path)) }), /не подтверждён/u);
+  }
+});
+
+test("Исторический отчёт DeepSeek того же режима используется без повторной отправки", async t => {
+  const f = fixture(t);
+  const env = { GITHUB_REPOSITORY: "owner/repo", PR_NUMBER: "1", BASE_SHA: base, HEAD_SHA: head,
+    REVIEW_DEEPSEEK_MODEL: "different-version" };
+  const body = [
+    `<!-- deepseek-review-max-v1:${base}:${head}:deepseek-flash -->`,
+    "<!-- review-findings:P0=0;P1=1;P2=0 -->",
+    `<!-- review-binary-coverage:sha256=${sha256("[]")};files=0 -->`,
+  ].join("\n");
+  t.mock.method(globalThis, "fetch", async url => Response.json(url.includes("/reviews?")
+    ? [{ id: 2, user: { login: "github-actions[bot]" }, commit_id: head, body }]
+    : { state: "open", draft: false, base: { sha: base }, head: { sha: head } }));
+  const result = await runReview({ ...f, env, github: true, getKey: () => { throw new Error("unexpected credential"); } });
+  assert.equal(result.state, "reused");
+  assert.equal(result.calls.length, 0);
 });

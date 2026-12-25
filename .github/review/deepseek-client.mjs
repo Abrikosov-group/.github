@@ -1,6 +1,8 @@
 // The provider receives review data only. No retries, fallback model or external tools.
+import { defaults, modelId, telemetry } from "./review-profile.mjs";
+
 export const PROFILE = Object.freeze({
-  model: "deepseek-flash", thinking: { type: "enabled" }, reasoning_effort: "max",
+  model: defaults.deepseek, thinking: { type: "enabled" }, reasoning_effort: "max",
 });
 const ENDPOINT = "https://api.deepseek.com/chat/completions";
 const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
@@ -11,10 +13,11 @@ export class ReviewFailure extends Error {
   constructor(code, evidence = null) { super(code); this.code = code; this.evidence = evidence; }
 }
 
-export async function completion({ key, messages, tools, json = false, signal, fetchImpl = fetch }) {
+export async function completion({ key, model = PROFILE.model, messages, tools, json = false, signal, fetchImpl = fetch }) {
   if (typeof key !== "string" || key.length < 16) throw new ReviewFailure("credential_unavailable");
+  if (!modelId(model)) throw new ReviewFailure("invalid_model_configuration");
   const body = JSON.stringify({
-    ...PROFILE, messages, max_tokens: MAX_OUTPUT_TOKENS, stream: false,
+    ...PROFILE, model, messages, max_tokens: MAX_OUTPUT_TOKENS, stream: false,
     ...(json ? { response_format: { type: "json_object" } } : {}),
     ...(tools ? { tools } : {}),
   });
@@ -47,12 +50,12 @@ export async function completion({ key, messages, tools, json = false, signal, f
   if (raw.includes(key)) throw new ReviewFailure("credential_in_response");
   let data;
   try { data = JSON.parse(raw); } catch { throw new ReviewFailure("response_invalid_json"); }
-  if (data.model !== PROFILE.model) throw new ReviewFailure("returned_model_mismatch");
   const choice = data.choices?.[0];
   const number = (value) => Number.isSafeInteger(value) && value >= 0 ? value : null;
   const finishReasons = ["stop", "tool_calls", "length", "content_filter", "insufficient_system_resource", "aborted"];
   const evidence = {
-    model: data.model,
+    model: modelId(data.model),
+    warning: telemetry(model, [data.model]).warning,
     responseId: typeof data.id === "string" && /^[A-Za-z0-9_-]{1,128}$/u.test(data.id) ? data.id : null,
     httpStatus: response.status,
     choiceCount: Array.isArray(data.choices) ? data.choices.length : null,

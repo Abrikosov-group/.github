@@ -22,7 +22,7 @@ const contributing = readFileSync("CONTRIBUTING.md", "utf8");
 const pullRequestTemplate = readFileSync(".github/pull_request_template.md", "utf8");
 const reviewedWorkflowSha = "ce8a887cbb97fd01afcc65384d34046431613dd9";
 const organizationWorkflowSha = "b1172d4e62e14898ac9deaa56ed4e6ad42bee5f2";
-const reviewToolsAction = "Abrikosov-group/.github/.github/actions/review-tools@4fc9c20a6fdd12126fe04c105141cccdaee04ad2";
+const reviewToolsAction = "Abrikosov-group/.github/.github/actions/review-tools@4d0ad14441da044cd187c6fb670fdea3c7ab7fc4";
 const reviewToolsDigest = createHash("sha256")
   .update(readFileSync(".github/actions/review-tools/tools.sha256"))
   .digest("hex");
@@ -102,7 +102,12 @@ function executeRunScript({
         GITHUB_STEP_SUMMARY: summaryPath,
         GITHUB_WORKSPACE: root,
         RUNNER_TEMP: root,
-        REVIEW_TOOLS_DIR: join(root, "trusted-tools"),
+        REVIEW_TOOLS_DIR: join(process.cwd(), ".github/review"),
+        MOCK_NODE_BIN: process.execPath,
+        GITHUB_REPOSITORY: "Abrikosov-group/project",
+        GITHUB_RUN_ID: "15", GITHUB_RUN_ATTEMPT: "1", PR_NUMBER: "17",
+        BASE_SHA: "a".repeat(40), HEAD_SHA: "b".repeat(40),
+        CODEX_FALLBACK_MODEL: "reserve-test", DEEPSEEK_MODEL: "deepseek-other",
         MOCK_GH_LOG: ghLogPath,
         TRUSTED_WORKFLOW_REPOSITORY: "Abrikosov-group/.github",
         TRUSTED_WORKFLOW_SHA: reviewedWorkflowSha,
@@ -278,6 +283,7 @@ set -euo pipefail
 script="$1"
 shift
 case "\${script}" in
+  *review-history.mjs) exec "$MOCK_NODE_BIN" "$script" "$@" ;;
   *prepare-codex-input.mjs)
     diff_path=''
     manifest_path=''
@@ -406,8 +412,8 @@ function statusEnv(overrides = {}) {
 }
 
 test("организационный workflow запускает только Codex и Claude", () => {
-  assert.match(codexController, /PRIMARY_MODEL = "gpt-6\.3-astra"/u);
-  assert.match(workflow, /claude-sonnet-5/u);
+  assert.match(workflow, /codex_model:[\s\S]*?default: gpt-6\.3-astra\n/u);
+  assert.match(workflow, /claude_model:[\s\S]*?default: claude-opus-5-6\n/u);
   assert.doesNotMatch(workflow, /@codex review/u);
   assert.doesNotMatch(workflow, /\/gemini\s+review/iu);
   assert.doesNotMatch(workflow, /gemini_url|dispatch-gemini/iu);
@@ -415,15 +421,15 @@ test("организационный workflow запускает только Co
   assert.match(workflow, /\/review-claude/u);
 });
 
-test("Codex использует подписочный Spark xhigh на настраиваемом защищённом Runner", () => {
+test("Codex использует подписочный вход и xhigh на настраиваемом защищённом Runner", () => {
   const codexJob = extractJob(workflow, "analyze-codex");
   assert.match(codexJob, /runs-on:\n\s+group: \$\{\{ inputs\.(?:codex_runner_group \|\| inputs\.)?review_runner_group \}\}\n\s+labels: \$\{\{ inputs\.codex_runner_label \}\}/u);
   assert.match(workflow, /EXPECTED_RUNNER_NAME: \$\{\{ inputs\.expected_codex_runner_name \}\}/u);
   assert.match(workflow, /codex login status/u);
-  assert.match(codexController, /PRIMARY_MODEL = "gpt-6\.3-astra"/u);
+  assert.match(codexController, /primaryModel: process\.env\.REVIEW_MODEL/u);
   assert.match(codexController, /model_reasoning_effort="xhigh"/u);
   assert.match(codexController, /web_search="disabled"/u);
-  assert.match(workflow, /REVIEW_MODEL: \$\{\{ needs\.analyze-codex\.outputs\.review_model \}\}/u);
+  assert.match(codexJob, /REVIEW_MODEL: \$\{\{ needs\.context\.outputs\.codex_model \}\}/u);
   assert.match(workflow, /codex_runner_group:[\s\S]*?default: ""/u);
   assert.match(workflow, /expected_codex_runner_names:[\s\S]*?default: ""/u);
   assert.match(workflow, /command -v flock/u);
@@ -672,7 +678,7 @@ test("Codex публикуется только после схемы и дов�
   assert.match(codexController, /"--output-schema", schemaPath/u);
   assert.match(codexController, /"--output-last-message", resultPath/u);
   assert.match(workflow, /REVIEW_JSON_FILE:/u);
-  assert.match(workflow, /codex-review:\$\{BASE_SHA\}:\$\{HEAD_SHA\}:\$\{CODEX_REQUESTED_MODEL\}/u);
+  assert.match(workflow, /review-history\.mjs" codex/u);
   assert.match(workflow, /node "\$\{REVIEW_TOOLS_DIR\}\/publish-claude-review\.mjs"/u);
 });
 
@@ -760,31 +766,54 @@ test("в выражениях workflow используются только п�
   );
 });
 
-test("по умолчанию Claude Opus 5.6 с усилием xhigh", () => {
-  assert.match(workflow, /claude_model:[\s\S]*?default: claude-opus-5-6/u);
-  assert.match(workflow, /--model \$\{\{ inputs\.claude_model \}\}/u);
+test("Настройки выбираются один раз в context и передаются в анализ, публикация использует квитанцию", () => {
+  const context = extractJob(workflow, "context");
+  for (const [name, fallback] of [
+    ["CLAUDE", "inputs.claude_model"], ["CODEX", "inputs.codex_model"],
+    ["CODEX_FALLBACK", "'gpt-6.2-sol'"], ["DEEPSEEK", "'deepseek-flash'"],
+  ]) {
+    assert.ok(context.includes("vars.REVIEW_" + name + "_MODEL || " + fallback + " }}"));
+    const output = name.toLowerCase() + "_model";
+    assert.ok(context.includes(output + ": ${{ steps.pr.outputs." + output + " }}"));
+    assert.ok(workflow.includes("needs.context.outputs." + output + " }}"));
+  }
+  assert.doesNotMatch(workflow.replace(context, ""), /vars\.REVIEW_|inputs\.(?:claude|codex)_model/u);
+  for (const role of ["claude", "codex", "deepseek"]) {
+    assert.ok(extractJob(workflow, "publish-" + role).includes("needs.analyze-" + role + ".outputs.profile_sha256"));
+    assert.ok(extractJob(workflow, "publish-" + role).includes("needs.analyze-" + role + ".outputs.analysis_attempt"));
+  }
+  assert.match(workflow, /--model \$\{\{ needs\.context\.outputs\.claude_model \}\}/u);
   assert.match(workflow, /--effort xhigh/u);
-  assert.match(workflow, /REVIEW_MODEL: \$\{\{ inputs\.claude_model \}\}/u);
   assert.match(workflow, /--settings '\{"fastMode":false\}'/u);
   assert.doesNotMatch(workflow, /--max-turns/u);
 });
 
-test("Opus 5.6 принимается из доверенного caller, неизвестная модель отклоняется до GitHub API", () => {
-  const accepted = executeRunScript({
-    stepName: "Проверить источник запуска",
-    ghMock: contextGhMock,
-    event: automaticEvent("b".repeat(40)),
-    env: contextEnv({ CLAUDE_REVIEW_MODEL: "claude-opus-5-6", EXPECTED_HEAD_SHA: "b".repeat(40), MOCK_PR_JSON: prFixture() }),
+test("Переменные новых версий безопасно фиксируются и не включают выключенные роли", () => {
+  const run = overrides => executeRunScript({
+    stepName: "Проверить источник запуска", ghMock: contextGhMock, event: automaticEvent("b".repeat(40)),
+    env: contextEnv({ CLAUDE_REVIEW_MODEL: "claude-next", CODEX_REQUESTED_MODEL: "test_1.2",
+      EXPECTED_HEAD_SHA: "b".repeat(40), MOCK_PR_JSON: prFixture(), ...overrides }),
   });
+  const accepted = run({ CODEX_FALLBACK_ENABLED: "true", DEEPSEEK_ENABLED: "true" });
   assert.equal(accepted.status, 0, accepted.stderr);
-  assert.match(accepted.outputs, /claude_model_label=Claude Opus 5\.6/u);
-  const rejected = executeRunScript({
-    stepName: "Проверить источник запуска",
-    ghMock: contextGhMock,
-    env: contextEnv({ CLAUDE_REVIEW_MODEL: "claude-other" }),
-  });
-  assert.notEqual(rejected.status, 0);
-  assert.equal(rejected.ghLog, "");
+  assert.match(accepted.outputs, /^claude_model=claude-next$/mu);
+  assert.match(accepted.outputs, /^codex_model=test_1\.2$/mu);
+  assert.match(accepted.outputs, /^codex_fallback_model=reserve-test$/mu);
+  assert.match(accepted.outputs, /^deepseek_model=deepseek-other$/mu);
+  for (const overrides of [{}, { CODEX_FALLBACK_ENABLED: "true", CODEX_FALLBACK_MODEL: "test_1.2" },
+    { CODEX_FALLBACK_ENABLED: "true", CODEX_FALLBACK_MODEL: "--option", DEEPSEEK_ENABLED: "true", DEEPSEEK_MODEL: "a\nb" }]) {
+    const result = run(overrides);
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.outputs, /^codex_fallback_model=$/mu);
+    assert.match(result.outputs, /^deepseek_model=$/mu);
+  }
+  for (const name of ["CLAUDE_REVIEW_MODEL", "CODEX_REQUESTED_MODEL"]) {
+    for (const value of ["", "a".repeat(129), "a\nx=1", "a b", "--opt", "a;cmd", "$()", "a:other"]) {
+      const rejected = run({ [name]: value });
+      assert.notEqual(rejected.status, 0);
+      assert.equal(rejected.ghLog, "");
+    }
+  }
 });
 
 const academyRepository = "Abrikosov-group/abrikosoff-academy";
@@ -807,36 +836,30 @@ function checkProfile(repository, profile) {
   return output[1];
 }
 
-test("Академия использует Astra с Opus 5.6 или отключённым Claude", () => {
+test("Академия может отключить Claude, остальные ограничения не зависят от модели", () => {
   assert.equal(checkProfile(academyRepository, academyProfile), "ok");
   assert.equal(checkProfile(academyRepository, { ...academyProfile, CLAUDE_ENABLED: "true", CLAUDE_REVIEW_MODEL: "claude-opus-5-6" }), "ok");
   assert.equal(checkProfile(sawabookRepository, { CLAUDE_REVIEW_MODEL: "claude-opus-5-6" }), "ok");
   assert.equal(checkProfile("Abrikosov-group/project", {}), "ok");
   for (const overrides of [
     { CODEX_FALLBACK_ENABLED: "true" }, { CODEX_ACCOUNT_PROFILE_ROOT: "/profiles" },
-    { DEEPSEEK_ENABLED: "true" }, { CLAUDE_ENABLED: "true" }, { CODEX_REQUESTED_MODEL: "gpt-5.6-terra" },
+    { DEEPSEEK_ENABLED: "true" },
   ]) {
     assert.notEqual(checkProfile(academyRepository, { ...academyProfile, ...overrides }), "ok");
   }
   for (const repository of ["Abrikosov-group/.github", "Abrikosov-group/project"]) {
     assert.notEqual(checkProfile(repository, { CLAUDE_ENABLED: "false" }), "ok");
-    assert.notEqual(checkProfile(repository, { CODEX_REQUESTED_MODEL: "gpt-5.6-terra" }), "ok");
+    assert.equal(checkProfile(repository, { CODEX_REQUESTED_MODEL: "next-version" }), "ok");
   }
-  const unknown = executeRunScript({
-    stepName: "Проверить источник запуска", ghMock: contextGhMock,
-    env: contextEnv({ CODEX_REQUESTED_MODEL: "unknown-model" }),
-  });
-  assert.notEqual(unknown.status, 0);
-  assert.equal(unknown.ghLog, "");
 });
 
-test("Opus сохраняет только подтверждённую модель; Sonnet и отсутствующее подтверждение отклоняются", () => {
-  for (const [modelUsage, expectedStatus] of [
-    [{ "claude-opus-5-6": {} }, 0],
-    [{ "alias": { canonicalModel: "claude-opus-5-6" } }, 0],
-    [{ "claude-sonnet-5": {} }, 1],
-    [{ "claude-haiku-4-5": {}, "claude-opus-5-6": {} }, 1],
-    [{}, 1],
+test("Claude сохраняет отдельное подтверждение, предупреждает о расхождении или неполной телеметрии", () => {
+  for (const [modelUsage, confirmed, warning] of [
+    [{ "claude-opus-5-6": {} }, "claude-opus-5-6", null],
+    [{ "alias": { canonicalModel: "claude-opus-5-6" } }, "claude-opus-5-6", null],
+    [{ "claude-sonnet-5": {} }, "claude-sonnet-5", "different"],
+    [{ "claude-haiku-4-5": {}, "claude-opus-5-6": {} }, null, "unconfirmed"],
+    [{}, null, "unconfirmed"],
   ]) {
     const result = executeRunScript({
       stepName: "Сохранить результат Claude для доверенного издателя",
@@ -844,13 +867,29 @@ test("Opus сохраняет только подтверждённую моде
       env: { REVIEW_JSON: '{"findings":[]}', CLAUDE_REVIEW_MODEL: "claude-opus-5-6" },
       files: { "execution.json": JSON.stringify([{ type: "result", modelUsage, result: "Не включать сырой вывод" }]) },
     });
-    assert.equal(result.status, expectedStatus, result.stderr);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.reviewProfile.confirmed_model, confirmed);
+    assert.equal(result.reviewProfile.warning, warning);
+    assert.equal(result.stderr.includes("::warning::"), Boolean(warning));
+    assert.match(result.outputs, /^profile_sha256=[a-f0-9]{64}$/mu);
     assert.equal(result.reviewProfile.requested_model, "claude-opus-5-6");
     assert.equal(result.reviewProfile.requested_effort, "xhigh");
     assert.equal(result.reviewProfile.fast, false);
     assert.equal(result.reviewProfile.automatic_fallback, false);
     assert.equal(JSON.stringify(result.reviewProfile).includes("сырой вывод"), false);
   }
+});
+
+test("Модель первого хода не подтверждает автора последнего ответа без эха", () => {
+  const result = executeRunScript({
+    stepName: "Сохранить результат Claude для доверенного издателя", ghMock: contextGhMock,
+    env: { REVIEW_JSON: '{"findings":[]}', CLAUDE_REVIEW_MODEL: "requested" },
+    files: { "execution.json": JSON.stringify([{ type: "result", modelUsage: { earlier: {} } },
+      { type: "result", modelUsage: {} }]) },
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.reviewProfile.confirmed_model, null);
+  assert.equal(result.reviewProfile.warning, "unconfirmed");
 });
 
 test("стандартный caller Sonnet сохраняет прежнее поведение без обязательного modelUsage", () => {
@@ -1054,7 +1093,8 @@ test("обе модели получают один безопасный diff и
 
   assert.equal(workflow.split("prepare-codex-input.mjs").length - 1, 3);
   assert.equal(workflow.split("BINARY_MANIFEST_PATH:").length - 1, 2);
-  assert.match(workflow, /review-binary-coverage:sha256=\$\{binary_manifest_sha256\};files=\$\{binary_files\}/u);
+  assert.ok(prepareCodexJob.includes('BINARY_MANIFEST_SHA256="${binary_manifest_sha256}" BINARY_FILES="${binary_files}"'));
+  assert.match(prepareCodexJob, /review-history\.mjs" codex/u);
   assert.match(workflow, /CODEX_BINARY_MANIFEST_SHA256/u);
   assert.match(workflow, /CODEX_BINARY_SUMMARY/u);
   assert.match(
@@ -1855,7 +1895,7 @@ test("[11] два существующих маркера не запускаю�
   });
   assert.equal(finish.status, 0, finish.stderr);
   assert.match(finish.ghLog, /Двойное ИИ-ревью завершено/u);
-  assert.match(finish.ghLog, /GPT-6\.3 Astra.*актуальное ревью уже существует/u);
+  assert.match(finish.ghLog, /Codex.*актуальное ревью уже существует/u);
   assert.match(finish.ghLog, /Claude.*актуальное ревью уже существует/u);
 });
 
@@ -2036,7 +2076,7 @@ test("старое ревью без доверенных метрик запу�
   });
   assert.equal(codex.status, 0, JSON.stringify({ stderr: codex.stderr, stdout: codex.stdout, outputs: codex.outputs }));
   assert.match(codex.outputs, /^needed=true$/mu);
-  assert.match(codex.stdout, /не содержит доверенных метрик/u);
+  assert.match(codex.stderr, /не содержит доверенных метрик/u);
 });
 
 test("повторяющиеся и небезопасные метрики не считаются доверенными", () => {
@@ -2374,9 +2414,8 @@ test("пользовательская документация описывае
   assert.match(contributing, /реакц/u);
   assert.match(contributing, /статусн/u);
   assert.doesNotMatch(contributing, /\/review-claude/u);
-  assert.match(contributing, /GPT-6\.3 Astra и Claude Opus 5\.6/u);
-  assert.match(contributing, /GPT-6\.2 Sol/u);
-  assert.match(pullRequestTemplate, /GPT-6\.3 Astra и Claude Opus 5\.6/u);
+  assert.match(contributing, /REVIEW_CODEX_FALLBACK_MODEL/u);
+  assert.match(pullRequestTemplate, /Codex и Claude/u);
   assert.doesNotMatch(pullRequestTemplate, /Codex, Claude и Gemini/u);
 });
 
@@ -2489,7 +2528,7 @@ test("Terra распознаётся по первой строке опубли
     });
     assert.equal(result.status, 0, result.stderr);
     assert.match(result.outputs, new RegExp(`^needed=${needed}$`, "mu"));
-    if (!needed) assert.match(result.outputs, /^review_model=gpt-5\.6-terra$/mu);
+    assert.doesNotMatch(result.outputs, /^review_model=/mu);
   }
 });
 
@@ -2507,7 +2546,7 @@ test("Sol повторно используется только при opt-in �
     });
     assert.equal(result.status, 0, result.stderr);
     assert.match(result.outputs, enabled === "true" && profile ? /^needed=false$/mu : /^needed=true$/mu);
-    if (enabled === "true" && profile) assert.match(result.outputs, /^review_model=gpt-6.2-sol$/mu);
+    assert.doesNotMatch(result.outputs, /^review_model=/mu);
   }
 });
 
@@ -2606,7 +2645,7 @@ test("итог показывает Sol и различает техническ
   const run = changes => executeRunScript({ stepName: "Показать результат обоих ревьюеров", ghMock: finishStatusGhMock, env: { ...common, ...changes } });
   const success = run({});
   assert.equal(success.status, 0, success.stderr);
-  assert.match(success.ghLog, /GPT-6\.2 Sol.*ревью опубликовано/u);
+  assert.match(success.ghLog, /Codex, запрос gpt-6\.2-sol.*ревью опубликовано/u);
   assert.match(success.ghLog, /state=success/u);
   const failure = run({ CODEX_ANALYZE_RESULT: "failure", CODEX_PUBLISH_RESULT: "skipped", CODEX_PUBLISHED_BLOCKING_FINDINGS: "" });
   assert.equal(failure.status, 0, failure.stderr);
@@ -2680,7 +2719,7 @@ test("Codex без Claude: публикация и reuse успешны, сбо�
       CLAUDE_PUBLISH_RESULT: "success", CLAUDE_REVIEW_NEEDED: "true", CLAUDE_PUBLISHED_BLOCKING_FINDINGS: "0",
       CLAUDE_BINARY_MANIFEST_SHA256: emptyManifestHash, CLAUDE_BINARY_FILES: "0",
       CLAUDE_BINARY_SUMMARY: "Исключённых бинарных файлов нет.",
-      PROFILE_CHECK: checkProfile(sawabookRepository, { CLAUDE_REVIEW_MODEL: "claude-sonnet-5" }) },
+      PROFILE_CHECK: checkProfile(sawabookRepository, { CLAUDE_ENABLED: "false" }) },
     { REPOSITORY: sawabookRepository, CLAUDE_ENABLED: "true",
       PROFILE_CHECK: checkProfile(sawabookRepository, { CLAUDE_REVIEW_MODEL: "claude-opus-5-6" }) },
 
@@ -2697,5 +2736,48 @@ test("Codex без Claude: публикация и reuse успешны, сбо�
       assert.match(result.ghLog, /Не удалось подтвердить профиль ревью репозитория/u);
     }
     assert.doesNotMatch(result.ghLog, /state=success/u);
+  }
+});
+
+test("После возврата прежней модели обе роли выбирают свежий P1 и не запрашивают новое ревью", () => {
+  const baseSha = "a".repeat(40), headSha = "b".repeat(40);
+  const reviews = [];
+  for (const [role, model] of [["claude", "claude-sonnet-5"], ["codex", "gpt-6.3-astra"]]) {
+    const entry = { commit_id: headSha, user: { login: "github-actions[bot]" }, state: "COMMENTED" };
+    reviews.push({ ...entry, id: 100 + reviews.length, body: [
+      `<!-- ${role}-review:${baseSha}:${headSha}:new-model -->`,
+      `<!-- ${role}-profile:xhigh-standard-v2 -->`,
+      "<!-- review-findings:P0=0;P1=1;P2=0 -->", binaryCoverageMarker(),
+    ].join("\n") });
+    reviews.push({ ...entry, id: 10 + reviews.length, body: [
+      `<!-- ${role}-review:${baseSha}:${headSha}:${model} -->`,
+      "<!-- review-findings:P0=0;P1=0;P2=0 -->", binaryCoverageMarker(),
+    ].join("\n") });
+  }
+  for (const [stepName, commandMocks] of [
+    ["Не расходовать квоту повторно для того же снимка", {}],
+    ["Проверить дубликат и подготовить вход модели", { git: gitHeadMock, node: codexInputNodeMock }],
+  ]) {
+    const result = executeRunScript({ stepName, ghMock: markerGhMock, commandMocks, env: {
+      REPOSITORY: "Abrikosov-group/project", TRIGGER: "automatic", REUSE_EXISTING_REVIEWS: "true",
+      REVIEW_PUBLISHER_LOGIN: "github-actions[bot]", MOCK_PR_JSON: prFixture(),
+      MOCK_REVIEWS_JSON: JSON.stringify([reviews]),
+    } });
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.outputs, /^needed=false$/mu);
+    assert.match(result.outputs, /^blocking_findings=1$/mu);
+  }
+});
+
+test("Ошибка Claude или пустой результат не становится пригодной квитанцией", () => {
+  for (const [json, event] of [
+    ['{"findings":[]}', { type: "result", subtype: "success", is_error: true }],
+    ['{"findings":[]}', { type: "result", subtype: "error" }], ["", {}], ["{}", {}],
+  ]) {
+    const result = executeRunScript({ stepName: "Сохранить результат Claude для доверенного издателя",
+      ghMock: contextGhMock, env: { REVIEW_JSON: json }, files: { "execution.json": JSON.stringify([event]) } });
+    assert.notEqual(result.status, 0);
+    assert.equal(result.reviewProfile, null);
+    assert.doesNotMatch(result.outputs, /profile_sha256=/u);
   }
 });

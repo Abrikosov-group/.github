@@ -105,13 +105,14 @@ test("failed Action saves diagnostic before cleanup without changing review stat
   assert.match(workflow.slice(upload, cleanup), /always\(\) && steps\.claude\.outcome == 'failure'/u);
   assert.match(workflow.slice(upload, cleanup), /diagnostic\/failure\.json/u);
   assert.match(workflow, /show_full_output: false/u);
-  assert.match(workflow, /Фактическая модель Opus 5\.6 не подтверждена/u);
+  assert.match(workflow.slice(upload, cleanup), /review-profile\.mjs/u);
+  assert.match(workflow, /REVIEW_PROFILE_SHA256: \$\{\{ needs\.analyze-claude\.outputs\.profile_sha256 \}\}/u);
   assert.ok(!workflow.slice(action, cleanup).includes("continue-on-error:"));
 });
 
 test("Action uses a compatible pinned CLI verified before receiving OAuth credentials", () => {
   const workflow = readFileSync(".github/workflows/review-all.yml", "utf8");
-  const preparation = workflow.indexOf("name: Подготовить закреплённый CLI Claude с поддержкой Opus 5.6");
+  const preparation = workflow.indexOf("name: Подготовить закреплённый CLI Claude");
   const action = workflow.indexOf("id: claude\n");
   assert.ok(preparation > 0 && preparation < action);
   const install = workflow.slice(preparation, action);
@@ -125,7 +126,7 @@ test("Action uses a compatible pinned CLI verified before receiving OAuth creden
 
 test("installer rejects corrupted download and old version before model execution", () => {
   const workflow = readFileSync(".github/workflows/review-all.yml", "utf8");
-  const block = workflow.split("      - name: Подготовить закреплённый CLI Claude с поддержкой Opus 5.6")[1]
+  const block = workflow.split("      - name: Подготовить закреплённый CLI Claude")[1]
     .split("      - name: Выполнить изолированное review-only ревью")[0];
   const original = block.split("        run: |\n")[1].split("\n")
     .map((line) => line.startsWith("          ") ? line.slice(10) : line).join("\n");

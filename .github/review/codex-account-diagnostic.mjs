@@ -1,16 +1,14 @@
 import { lstat, mkdir, writeFile } from "node:fs/promises";
 import { resolve, join } from "node:path";
 
+import { modelId, defaults } from "./review-profile.mjs";
+
 export const DIAGNOSTIC_PROTOCOL_VERSION = "1";
 export const PROFILE_IDS = ["account-1", "account-2", "account-3"];
-export const SLOTS = [
-  { id: "account-1-spark", profileId: "account-1", model: "gpt-6.3-astra" },
-  { id: "account-1-sol", profileId: "account-1", model: "gpt-6.2-sol" },
-  { id: "account-2-spark", profileId: "account-2", model: "gpt-6.3-astra" },
-  { id: "account-2-sol", profileId: "account-2", model: "gpt-6.2-sol" },
-  { id: "account-3-spark", profileId: "account-3", model: "gpt-6.3-astra" },
-  { id: "account-3-sol", profileId: "account-3", model: "gpt-6.2-sol" },
-];
+export const SLOTS = PROFILE_IDS.flatMap(profileId => [
+  { id: profileId + "-spark", profileId, reserve: false },
+  { id: profileId + "-sol", profileId, reserve: true },
+]);
 
 const MAX_AUTH_BYTES = 1024 * 1024;
 const PRIVATE_MODE_BITS = 0o077;
@@ -125,12 +123,14 @@ export function buildReport({
   runId = "manual",
   runAttempt = "1",
   profileResults,
+  primary = process.env.REVIEW_CODEX_MODEL ?? defaults.codex,
+  fallback = process.env.REVIEW_CODEX_FALLBACK_MODEL ?? defaults.fallback,
 }) {
   const slots = SLOTS.map(slot => {
     const profile = profileResults[slot.profileId];
     return {
       slot: slot.id,
-      model: slot.model,
+      model: modelId(slot.reserve ? fallback : primary),
       configured: profile.configured,
       profile_permissions_ok: profile.profilePermissionsOk,
       login_status_ok: profile.loginStatusOk,

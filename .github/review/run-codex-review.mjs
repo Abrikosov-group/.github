@@ -4,9 +4,8 @@ import { mkdir, open, readFile, rename, stat, writeFile } from "node:fs/promises
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
-export const PRIMARY_MODEL = "gpt-6.3-astra";
-export const FALLBACK_MODEL = "gpt-6.2-sol";
-export const TERRA_MODEL = "gpt-5.6-terra";
+import { defaults, digest, modelId, saveProfile, telemetry } from "./review-profile.mjs";
+
 export const PROFILE_IDS = ["account-1", "account-2", "account-3"];
 export const PROFILE_LOCK_BUSY_CODE = 75;
 export const DEFAULT_PROFILE_WAIT_MS = 10 * 60_000;
@@ -20,7 +19,6 @@ export const FALLBACK_JOB_TIMEOUT_MS = 45 * 60_000;
 export const PRIMARY_JOB_TIMEOUT_MS = 25 * 60_000;
 export const JOB_TIMEOUT_RESERVE_MS = 5 * 60_000;
 export const MIN_SLOT_TIMEOUT_MS = 3 * 60_000;
-const MODELS = new Set([PRIMARY_MODEL, FALLBACK_MODEL, TERRA_MODEL]);
 
 export function defaultRoundBudgetMs(fallbackEnabled) {
   const jobTimeoutMs = fallbackEnabled ? FALLBACK_JOB_TIMEOUT_MS : PRIMARY_JOB_TIMEOUT_MS;
@@ -40,14 +38,28 @@ export function slotTimeoutMs({ remainingMs, pendingSlots, attemptTimeoutMs = DE
   if (available < minSlotMs) return null;
   return Math.min(attemptTimeoutMs, available);
 }
-export const CODEX_SLOTS = [
-  { slot: "account-3-spark", profileId: "account-3", model: PRIMARY_MODEL },
-  { slot: "account-3-sol", profileId: "account-3", model: FALLBACK_MODEL },
-  { slot: "account-1-spark", profileId: "account-1", model: PRIMARY_MODEL },
-  { slot: "account-1-sol", profileId: "account-1", model: FALLBACK_MODEL },
-  { slot: "account-2-spark", profileId: "account-2", model: PRIMARY_MODEL },
-  { slot: "account-2-sol", profileId: "account-2", model: FALLBACK_MODEL },
-];
+// Slot names are stable audit identifiers, independent of the selected model.
+function slots(profileRoot, primary, fallback) {
+  return (profileRoot ? ["account-3", "account-1", "account-2"] : [null]).flatMap(profileId => {
+    const name = profileId ?? "single";
+    return [
+      { slot: name + "-spark", profileId, model: primary, reserve: false },
+      ...(fallback ? [{ slot: name + "-sol", profileId, model: fallback, reserve: true }] : []),
+    ];
+  });
+}
+
+function responseModels(events = "") {
+  const observed = [];
+  for (const line of events.split("\n")) {
+    let event;
+    try { event = JSON.parse(line); } catch { continue; }
+    // Never treat arguments, stderr, a tool message or an error echo as confirmation.
+    if (event?.type === "turn.completed") observed.push(event.model);
+    if (event?.type === "response.completed") observed.push(event.response?.model);
+  }
+  return observed;
+}
 const SHA = /^[a-f0-9]{40}$/u;
 const MAX_OUTPUT = 2 * 1024 * 1024;
 const MAX_RESULT = 128 * 1024;
@@ -73,8 +85,7 @@ const DIAGNOSTIC_CATEGORIES = new Set([
   "provider_failure", "missing_report", "process_failed", "cli_configuration",
   "tls_failure", "profile_busy", "execution_failed",
 ]);
-const SLOT_IDS = new Set(CODEX_SLOTS.map(({ slot }) => slot)
-  .concat("single-spark", "single-sol", "single-terra"));
+const SLOT_IDS = new Set([true, false].flatMap(pool => slots(pool, true, true).map(({ slot }) => slot)));
 
 // round.json is read back from disk after a failure, so treat even its strings as
 // untrusted. Only fixed identifiers are allowed into the CI log; never print a
@@ -102,6 +113,28 @@ function structuredErrors(events = "") {
   return errors;
 }
 
+function unavailableModel(error, model) {
+  if (!modelId(model) || !error || (error.model != null && error.model !== model)) return false;
+  const message = typeof error.message === "string" ? error.message : "";
+  const unavailable = ["model_not_found", "model_not_available", "unsupported_model"].includes(error.code);
+  if (unavailable && error.model === model) return true;
+  // Bind the name to the failure. Another quoted name can be a suggestion,
+  // account, or project. Quoted identifiers must match including punctuation.
+  const named = message.match(/\bmodel not found:\s*(.+)/iu)
+    ?? message.match(/(?:^|\s)(?:the\s+)?(['"`][a-z0-9._-]+['"`])\s+model\s+(?:is not supported|is not available|does not exist)\b/iu)
+    ?? message.match(/\bmodel\s+(['"`]?[a-z0-9._-]+['"`]?)\s+(?:is not supported|is not available|does not exist|not found)\b/iu);
+  const detail = named ?? (unavailable && message.match(
+    /(?:\baccess to model\s+|^(?:the\s+)?model(?:\s+|:\s*)|^unsupported model:\s*)(.+)/iu));
+  if (!detail) {
+    const bare = message.trim();
+    return unavailable && (bare === model || bare.match(/^(['"`])([a-z0-9._-]+)\1$/iu)?.[2] === model);
+  }
+  const quoted = detail[1].match(/^(['"`])([a-z0-9._-]+)\1(?=$|[\s.,:;!?])/iu);
+  if (quoted) return quoted[2] === model;
+  const id = detail[1].match(/^([a-z0-9._-]+)(?=$|[\s,:;!?])/iu)?.[1];
+  return id === model || id === model + ".";
+}
+
 // Only fixed categories/codes and bounded numbers leave the process. Provider
 // messages, arbitrary error fields, stderr and model text never enter the audit.
 export function attemptDiagnostic({ model, result, report }) {
@@ -125,7 +158,7 @@ export function attemptDiagnostic({ model, result, report }) {
     || ((httpStatus === 429 || code === "rate_limit_exceeded") && !modelLimit)) category = "shared_quota";
   else if (modelLimit) category = "model_limit";
   else if (/context.{0,30}(window|length|limit)|input.{0,30}(large|invalid|limit)|invalid.{0,10}(schema|prompt)/iu.test(description)) category = "invalid_input";
-  else if ((description.includes(model) && /not supported|not available|does not exist|model.not.found/iu.test(description))
+  else if (unavailableModel(error, model)
     || ["model_not_found", "model_not_available", "unsupported_model"].includes(code)) category = "model_unavailable";
   else if (/server_error|internal_server_error|service_unavailable|connection_reset|connection_error/iu.test(description)
     || [500, 502, 503, 504].includes(httpStatus)) category = "provider_failure";
@@ -145,7 +178,7 @@ export function attemptDiagnostic({ model, result, report }) {
 
 // Only structured CLI transport errors qualify. Model text, stderr echoes and
 // invalid reports cannot request another model or a second review.
-export function fallbackReason({ code, signal, events, reportPresent, timedOut, model = PRIMARY_MODEL }) {
+export function fallbackReason({ code, signal, events, reportPresent, timedOut, model, reserve = false }) {
   if (reportPresent || (signal && !timedOut) || (code === 0 && !timedOut)) return null;
   const errors = structuredErrors(events);
   const modelLimit = e => e.scope === "model" && e.model === model
@@ -169,9 +202,9 @@ export function fallbackReason({ code, signal, events, reportPresent, timedOut, 
   for (const e of lastError ? [lastError] : []) {
     const message = `${e.code ?? e.type ?? ""} ${e.message ?? ""}`;
     if (accountLimit(e)) return "account_limit";
-    if (modelLimit(e)) return [PRIMARY_MODEL, TERRA_MODEL].includes(model) ? "primary_model_limit" : "model_limit";
-    if (message.includes(model) && /not supported|not available|does not exist|model.not.found/iu.test(message)) {
-      return [PRIMARY_MODEL, TERRA_MODEL].includes(model) ? "primary_model_unavailable" : "model_unavailable";
+    if (modelLimit(e)) return reserve ? "model_limit" : "primary_model_limit";
+    if (unavailableModel(e, model)) {
+      return reserve ? "model_unavailable" : "primary_model_unavailable";
     }
     if (/server_error|internal_server_error|service_unavailable|connection_reset|connection_error/iu.test(message)
       || [500, 502, 503, 504].includes(e.status)) return "provider_technical_failure";
@@ -180,7 +213,7 @@ export function fallbackReason({ code, signal, events, reportPresent, timedOut, 
 }
 
 export function codexInvocation({ model, profileRoot, profileId, workDir, schemaPath, resultPath, env = process.env }) {
-  if (!MODELS.has(model)) throw new Error("Недопустимая модель Codex.");
+  if (!modelId(model)) throw new Error("Недопустимая модель Codex.");
   const cleanEnv = {};
   for (const key of ["HOME", "PATH", "SSL_CERT_FILE", "SSL_CERT_DIR"]) {
     if (env[key]) cleanEnv[key] = env[key];
@@ -280,18 +313,18 @@ async function reportAt(path) {
 // A crash leaves it claimed, so recovery cannot silently launch a second fallback.
 // Workflow reruns additionally have fallback disabled by runAttempt != 1.
 export async function runRound({ root, snapshot, fallbackEnabled, currentPR,
-  execute = executeCodex, signal = new AbortController().signal, primaryModel = PRIMARY_MODEL,
+  execute = executeCodex, signal = new AbortController().signal, primaryModel = defaults.codex, fallbackModel = defaults.fallback,
+  outputPath,
   profileRoot = null, profileWaitMs = DEFAULT_PROFILE_WAIT_MS,
   profileRetryMs = DEFAULT_PROFILE_RETRY_MS, sleep = ms => new Promise(resolveSleep => setTimeout(resolveSleep, ms)),
   now = () => Date.now(), roundBudgetMs = null, attemptTimeoutMs = DEFAULT_ATTEMPT_TIMEOUT_MS }) {
   validateSnapshot(snapshot);
-  if (!MODELS.has(primaryModel)) throw new Error("Недопустимая основная модель.");
-  if (primaryModel === TERRA_MODEL && fallbackEnabled) {
-    throw new Error("Для модели Terra автоматический резерв Sol не разрешён.");
+  if (!modelId(primaryModel)) throw new Error("Недопустимая основная модель.");
+  if (snapshot.repository === "Abrikosov-group/abrikosoff-academy" && (fallbackEnabled || profileRoot)) {
+    throw new Error("Для Академии запрещены резерв и пул профилей.");
   }
-  if (primaryModel === TERRA_MODEL && profileRoot) {
-    throw new Error("Профильный пул Codex пока не поддерживает Terra.");
-  }
+  const reserve = fallbackEnabled && snapshot.runAttempt === 1 && fallbackModel !== primaryModel
+    ? modelId(fallbackModel) : null;
   const budgetMs = roundBudgetMs === null ? defaultRoundBudgetMs(fallbackEnabled)
     : Math.max(0, Number(roundBudgetMs) || 0);
   root = resolve(root);
@@ -308,7 +341,7 @@ export async function runRound({ root, snapshot, fallbackEnabled, currentPR,
   await claim.writeFile(JSON.stringify({ snapshot, inputHash }));
   await claim.close();
   const audit = { version: 2, snapshot, inputHash, status: "claimed", attempts: [],
-    fallbackReserved: false, acceptedModel: null, failure: null, busyProfiles: [], exhaustedProfiles: [] };
+    fallbackReserved: false, acceptedRequestedModel: null, confirmedModel: null, failure: null, busyProfiles: [], exhaustedProfiles: [] };
   const auditPath = join(outputDir, "round.json");
   const persist = async () => {
     const temp = `${auditPath}.${randomUUID()}`;
@@ -322,23 +355,18 @@ export async function runRound({ root, snapshot, fallbackEnabled, currentPR,
     await currentPR();
     if (signal.aborted) throw new Error("Раунд отменён.");
   };
-  const availableSlots = profileRoot
-    ? (primaryModel === PRIMARY_MODEL ? CODEX_SLOTS
-      : CODEX_SLOTS.filter(slot => slot.model === FALLBACK_MODEL))
-    : [{ slot: primaryModel === PRIMARY_MODEL ? "single-spark"
-      : primaryModel === TERRA_MODEL ? "single-terra" : "single-sol", profileId: null, model: primaryModel },
-    ...(primaryModel === PRIMARY_MODEL ? [{ slot: "single-sol", profileId: null, model: FALLBACK_MODEL }] : [])];
-  const attempt = async ({ model, profileId, slot }, reason, timeoutMs) => {
+  const availableSlots = slots(profileRoot, primaryModel, reserve);
+  const attempt = async ({ model, profileId, slot, reserve }, reason, timeoutMs) => {
     await guard();
     const id = randomUUID();
     const dir = join(root, id);
     const workDir = join(dir, "empty-workspace");
     await mkdir(workDir, { recursive: true, mode: 0o700 });
     const resultPath = join(dir, "review.json");
-    const record = { id, slot, profileId, model, reasoningEffort: "xhigh", serviceTier: "default", reason,
+    const record = { id, slot, profileId, requestedModel: model, reserve, reasoningEffort: "xhigh", serviceTier: "default", reason,
       timeoutMs, previousId: audit.attempts.at(-1)?.id ?? null, status: "reserved" };
     audit.attempts.push(record);
-    if (reason) audit.fallbackReserved = true;
+    if (reserve) audit.fallbackReserved = true;
     audit.status = "running";
     await persist(); // Reservation precedes launch and survives an uncertain launch.
     await guard();
@@ -363,17 +391,30 @@ export async function runRound({ root, snapshot, fallbackEnabled, currentPR,
     record.signal = result.signal ?? null;
     const report = await reportAt(resultPath);
     record.diagnostic = attemptDiagnostic({ model, result, report });
+    const metadata = telemetry(model, responseModels(result.events));
+    record.observedModels = metadata.actual_models;
+    record.confirmedModel = metadata.confirmed_model;
+    record.warning = metadata.warning;
     await persist();
     await guard();
     if (result.code === 0 && !result.signal && !result.timedOut && !result.overflow && report.valid) {
       // Each process has a distinct result path. A late primary cannot replace this file.
       await writeFile(join(outputDir, "review.json"), report.raw, { flag: "wx", mode: 0o600 });
       audit.status = "accepted";
-      audit.acceptedModel = model;
+      audit.acceptedRequestedModel = model;
+      audit.confirmedModel = metadata.confirmed_model;
+      saveProfile(join(outputDir, "profile.json"), {
+        role: "codex", snapshot, reportHash: digest(report.raw), ...metadata,
+        requested_effort: "xhigh", fast: false, automatic_fallback: reserve,
+      }, { GITHUB_OUTPUT: outputPath });
       await persist();
+      // The accepted profile describes the last attempt, the job reports
+      // whether a reserve was used anywhere in this round.
+      if (outputPath) await writeFile(outputPath,
+        `review_model=${model}\nfallback_used=${audit.fallbackReserved}\n`, { flag: "a" });
       return { accepted: true, reason: null };
     }
-    const reasonCode = result.overflow ? null : fallbackReason({ ...result, model, reportPresent: report.present });
+    const reasonCode = result.overflow ? null : fallbackReason({ ...result, model, reserve, reportPresent: report.present });
     return { accepted: false, reason: reasonCode };
   };
   await persist();
@@ -404,7 +445,7 @@ export async function runRound({ root, snapshot, fallbackEnabled, currentPR,
           // of the same profile stays subject to canUseFallback.
           const accountRotation = previous.reason === "account_limit"
             && Boolean(slot.profileId) && slot.profileId !== previousProfileId;
-          const canUseFallback = fallbackEnabled && snapshot.runAttempt === 1
+          const canUseFallback = reserve !== null
             && (!audit.fallbackReserved || Boolean(profileRoot));
           if (!accountRotation && !canUseFallback) { terminalFailure = true; break; }
         }
@@ -460,8 +501,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   const snapshot = { repository: process.env.REPOSITORY, pr: process.env.PR_NUMBER,
     base: process.env.BASE_SHA, head: process.env.HEAD_SHA,
     runId: process.env.GITHUB_RUN_ID, runAttempt: Number(process.env.GITHUB_RUN_ATTEMPT) };
-  runRound({ root: process.env.REVIEW_ROOT, snapshot,
-    primaryModel: process.env.REVIEW_MODEL || PRIMARY_MODEL,
+  runRound({ root: process.env.REVIEW_ROOT, snapshot, outputPath: process.env.GITHUB_OUTPUT,
+    primaryModel: process.env.REVIEW_MODEL ?? defaults.codex,
+    fallbackModel: process.env.REVIEW_CODEX_FALLBACK_MODEL ?? defaults.fallback,
     fallbackEnabled: process.env.CODEX_FALLBACK_ENABLED === "true",
     profileRoot: process.env.CODEX_ACCOUNT_PROFILE_ROOT || null,
     signal: controller.signal,
@@ -471,9 +513,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
       assertCurrentPR(JSON.parse(raw), snapshot, process.env.REVIEW_DRAFTS === "true");
     },
   }).then(async audit => {
-    if (process.env.GITHUB_OUTPUT) await writeFile(process.env.GITHUB_OUTPUT,
-      `review_model=${audit.acceptedModel}\nfallback_used=${audit.fallbackReserved}\n`, { flag: "a" });
-    console.log(`Codex: ${audit.acceptedModel}, xhigh, service_tier=${audit.attempts.at(-1).serviceTier ?? "не задан"}; резерв: ${audit.fallbackReserved}.`);
+    console.log(`Codex - запрос ${audit.acceptedRequestedModel}, подтверждение ${audit.confirmedModel ?? "отсутствует"}, xhigh, service_tier=default, резерв в раунде ${audit.fallbackReserved}, принят резерв ${audit.attempts.at(-1).reserve}.`);
   }).catch(async () => {
     // Error text can contain a child stderr or a transport response. Read only
     // allowlisted identifiers from the persisted audit, not the thrown error.

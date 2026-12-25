@@ -120,3 +120,11 @@ test("report contains no absolute profile paths or credential fields", () => {
   assert.doesNotMatch(serialized, /auth\.json|token|email|account.?id|\/var\/|\/tmp\//iu);
   assert.doesNotMatch(serialized, /opaque|fixture/iu);
 });
+
+test("Диагностика выводит настройки каждого слота, сохраняя его ID", () => {
+  const profileResults = Object.fromEntries(PROFILE_IDS.map(profileId => [profileId, {}]));
+  const report = buildReport({ profileResults, primary: "new-primary", fallback: "new-fallback" });
+  assert.deepEqual(report.slots.map(slot => slot.model), Array(3).fill(["new-primary", "new-fallback"]).flat());
+  assert.deepEqual(report.slots.map(slot => slot.slot), SLOTS.map(slot => slot.id));
+  assert.equal(buildReport({ profileResults, primary: "new-primary", fallback: "" }).slots[1].model, null);
+});

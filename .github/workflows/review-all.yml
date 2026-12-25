@@ -93,7 +93,7 @@ name: Организационное двойное ИИ-ревью
         default: ""
         type: string
       codex_model:
-        description: Основная модель Codex. Astra с обычной скоростью
+        description: Основная модель Codex при отсутствии REVIEW_CODEX_MODEL
         required: false
         default: gpt-6.3-astra
         type: string
@@ -102,7 +102,7 @@ name: Организационное двойное ИИ-ревью
         required: true
         type: string
       claude_model:
-        description: Модель Claude для ревью; задаётся доверенным caller
+        description: Модель Claude при отсутствии REVIEW_CLAUDE_MODEL
         required: false
         default: claude-opus-5-6
         type: string
@@ -127,12 +127,12 @@ name: Организационное двойное ИИ-ревью
         default: ""
         type: string
       codex_fallback_enabled:
-        description: Однократный резерв GPT-6.2 Sol xhigh при техническом сбое Astra
+        description: Разрешить резерв Codex xhigh после технического сбоя
         required: false
         default: false
         type: boolean
       deepseek_enabled:
-        description: Третье независимое ревью DeepSeek Flash max; отсутствие отчёта не блокирует
+        description: Третье независимое ревью DeepSeek max; отсутствие отчёта не блокирует
         required: false
         default: false
         type: boolean
@@ -166,7 +166,6 @@ env:
   REVIEW_DRAFTS: ${{ inputs.review_drafts }}
   DEEPSEEK_ENABLED: ${{ inputs.deepseek_enabled }}
   CLAUDE_ENABLED: ${{ inputs.claude_enabled }}
-  CODEX_REQUESTED_MODEL: ${{ inputs.codex_model }}
 
 concurrency:
   group: organizational-review-engine-${{ inputs.repository }}-${{ inputs.pr_number }}
@@ -191,6 +190,10 @@ jobs:
       trigger: ${{ steps.pr.outputs.trigger }}
       mode: ${{ steps.pr.outputs.mode }}
       profile_check: ${{ steps.pr.outputs.profile_check }}
+      codex_model: ${{ steps.pr.outputs.codex_model }}
+      codex_fallback_model: ${{ steps.pr.outputs.codex_fallback_model }}
+      claude_model: ${{ steps.pr.outputs.claude_model }}
+      deepseek_model: ${{ steps.pr.outputs.deepseek_model }}
       claude_model_label: ${{ steps.pr.outputs.claude_model_label }}
       codex_model_label: ${{ steps.pr.outputs.codex_model_label }}
     env:
@@ -211,7 +214,10 @@ jobs:
       TRUSTED_WORKFLOW_REPOSITORY: ${{ inputs.trusted_workflow_repository }}
       TRUSTED_WORKFLOW_SHA: ${{ inputs.trusted_workflow_sha }}
       TRUSTED_AUTOMATIC_BOT_LOGINS: ${{ inputs.trusted_automatic_bot_logins }}
-      CLAUDE_REVIEW_MODEL: ${{ inputs.claude_model }}
+      CLAUDE_REVIEW_MODEL: ${{ vars.REVIEW_CLAUDE_MODEL || inputs.claude_model }}
+      CODEX_REQUESTED_MODEL: ${{ vars.REVIEW_CODEX_MODEL || inputs.codex_model }}
+      CODEX_FALLBACK_MODEL: ${{ vars.REVIEW_CODEX_FALLBACK_MODEL || 'gpt-6.2-sol' }}
+      DEEPSEEK_MODEL: ${{ vars.REVIEW_DEEPSEEK_MODEL || 'deepseek-flash' }}
       CODEX_FALLBACK_ENABLED: ${{ inputs.codex_fallback_enabled }}
       CODEX_ACCOUNT_PROFILE_ROOT: ${{ inputs.codex_profile_root }}
 
@@ -247,19 +253,6 @@ jobs:
             echo "::error::GitHub передал некорректный номер PR"
             exit 1
           fi
-          case "${CLAUDE_REVIEW_MODEL}" in
-            claude-sonnet-5) claude_model_label='Claude Sonnet 5' ;;
-            claude-opus-5-6) claude_model_label='Claude Opus 5.6' ;;
-            *)
-              echo "::error::Недопустимая модель Claude"
-              exit 1
-              ;;
-          esac
-          case "${CODEX_REQUESTED_MODEL}" in
-            gpt-6.3-astra) codex_model_label='GPT-6.3 Astra' ;;
-            gpt-5.6-terra) codex_model_label='GPT-5.6 Terra' ;;
-            *) echo "::error::Недопустимая основная модель Codex"; exit 1 ;;
-          esac
           case "${COMMAND}" in
             /review-all) mode="all" ;;
             /review-claude) mode="claude" ;;
@@ -268,6 +261,37 @@ jobs:
               exit 1
               ;;
           esac
+
+          # No unvalidated configuration reaches a command, output, status or artifact.
+          valid_model() {
+            local LC_ALL=C
+            [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ &&
+               ! "${1,,}" =~ ^(sk-|gh[pousr]_|github_pat_|xox[baprs]-|akia|asia) ]]
+          }
+          if [[ "${CLAUDE_ENABLED:-true}" != "true" ]]; then
+            CLAUDE_REVIEW_MODEL=""
+          elif ! valid_model "${CLAUDE_REVIEW_MODEL}"; then
+            echo "::error::Не задана корректная модель Claude"
+            exit 1
+          fi
+          if [[ "${mode}" != all ]]; then
+            CODEX_REQUESTED_MODEL=""
+          elif ! valid_model "${CODEX_REQUESTED_MODEL}"; then
+            echo "::error::Не задана корректная основная модель Codex"
+            exit 1
+          fi
+          if [[ "${mode}" != all || "${CODEX_FALLBACK_ENABLED}" != true ]]; then
+            CODEX_FALLBACK_MODEL=""
+          elif ! valid_model "${CODEX_FALLBACK_MODEL}" || [[ "${CODEX_FALLBACK_MODEL}" == "${CODEX_REQUESTED_MODEL}" ]]; then
+            echo "::warning::Некорректный или дублирующий резерв Codex отключён"
+            CODEX_FALLBACK_MODEL=""
+          fi
+          if [[ "${mode}" != all || "${DEEPSEEK_ENABLED:-false}" != true ]]; then
+            DEEPSEEK_MODEL=""
+          elif ! valid_model "${DEEPSEEK_MODEL}"; then
+            echo "::warning::Не задана корректная модель DeepSeek"
+            DEEPSEEK_MODEL=""
+          fi
 
           validate_base_refs() {
             local refs="$1"
@@ -476,18 +500,12 @@ jobs:
 
           profile_check=ok
           if [[ "${REPOSITORY}" == 'Abrikosov-group/abrikosoff-academy' ]]; then
-            if [[ "${CODEX_REQUESTED_MODEL}" != 'gpt-6.3-astra' ||
-                  "${CODEX_FALLBACK_ENABLED}" != 'false' || -n "${CODEX_ACCOUNT_PROFILE_ROOT}" ||
-                  ( "${CLAUDE_ENABLED:-true}" == 'true' && "${CLAUDE_REVIEW_MODEL}" != 'claude-opus-5-6' ) ||
+            if [[ "${CODEX_FALLBACK_ENABLED}" != 'false' || -n "${CODEX_ACCOUNT_PROFILE_ROOT}" ||
                   "${DEEPSEEK_ENABLED:-false}" != 'false' ]]; then
-              profile_check='Академии требуется Astra без резерва, пула профилей и DeepSeek. При включении Claude требуется Opus 5.6'
+              profile_check='В Академии отключены резерв, пул профилей и DeepSeek'
             fi
           elif [[ "${CLAUDE_ENABLED:-true}" != 'true' ]]; then
             profile_check='Для этого репозитория требуется независимое ревью Claude'
-          elif [[ "${REPOSITORY}" == 'Abrikosov-group/sawabook' && "${CLAUDE_REVIEW_MODEL}" != 'claude-opus-5-6' ]]; then
-            profile_check='Для Sawabook требуется Claude Opus 5.6'
-          elif [[ "${CODEX_REQUESTED_MODEL}" == 'gpt-5.6-terra' ]]; then
-            profile_check='Профиль Terra разрешён только для Академии'
           fi
 
           if [[ "${profile_check}" == "ok" && "${mode}" == "claude" && "${CLAUDE_ENABLED:-true}" == "false" ]]; then
@@ -504,8 +522,12 @@ jobs:
             echo "trigger=${TRIGGER}"
             echo "mode=${mode}"
             echo "profile_check=${profile_check}"
-            echo "claude_model_label=${claude_model_label}"
-            echo "codex_model_label=${codex_model_label}"
+            echo "claude_model=${CLAUDE_REVIEW_MODEL}"
+            echo "codex_model=${CODEX_REQUESTED_MODEL}"
+            echo "codex_fallback_model=${CODEX_FALLBACK_MODEL}"
+            echo "deepseek_model=${DEEPSEEK_MODEL}"
+            echo "claude_model_label=Claude, запрос ${CLAUDE_REVIEW_MODEL}"
+            echo "codex_model_label=Codex, запрос ${CODEX_REQUESTED_MODEL}"
           } >> "${GITHUB_OUTPUT}"
           {
             echo "### Зафиксирован снимок PR"
@@ -649,7 +671,7 @@ jobs:
             footer='_Этот комментарий обновится после завершения Claude._'
           fi
           if [[ "${MODE}" == "all" && "${DEEPSEEK_ENABLED:-false}" == "true" ]]; then
-            footer="${footer} DeepSeek Flash / max работает независимо; его отдельный отчёт и запись запуска доступны в журнале выполнения."
+            footer="${footer} DeepSeek / max работает независимо; его отдельный отчёт и запись запуска доступны в журнале выполнения."
           fi
 
           marker='<!-- organizational-review-status -->'
@@ -725,7 +747,6 @@ jobs:
     outputs:
       review_needed: ${{ steps.input.outputs.needed }}
       blocking_findings: ${{ steps.input.outputs.blocking_findings }}
-      review_model: ${{ steps.input.outputs.review_model }}
       binary_files: ${{ steps.input.outputs.binary_files }}
       binary_summary: ${{ steps.input.outputs.binary_summary }}
       binary_manifest_sha256: ${{ steps.input.outputs.binary_manifest_sha256 }}
@@ -762,9 +783,9 @@ jobs:
           persist-credentials: false
 
       - name: Получить доверенную утилиту подготовки входа
-        uses: Abrikosov-group/.github/.github/actions/review-tools@4fc9c20a6fdd12126fe04c105141cccdaee04ad2
+        uses: Abrikosov-group/.github/.github/actions/review-tools@4d0ad14441da044cd187c6fb670fdea3c7ab7fc4
         with:
-          manifest-sha256: 73fb378a52cdc76ca64edf35de01d3be00112b4edbf3acd85b9289a3de5776dd
+          manifest-sha256: f8b88618d72d91a9c80f9d04fccc5a63c6b070a41c04aaf232a369932f915e52
 
       - name: Проверить дубликат и подготовить вход модели
         id: input
@@ -837,7 +858,6 @@ jobs:
           {
             echo "binary_files=${binary_files}"
             echo "binary_manifest_sha256=${binary_manifest_sha256}"
-            echo "review_model=${CODEX_REQUESTED_MODEL}"
             echo 'binary_summary<<BINARY_SUMMARY_EOF'
             echo "${binary_summary}"
             echo 'BINARY_SUMMARY_EOF'
@@ -845,54 +865,19 @@ jobs:
 
           codex_needed=true
           if [[ "${TRIGGER}" != "manual" && "${REUSE_EXISTING_REVIEWS}" == "true" ]]; then
-            marker="<!-- codex-review:${BASE_SHA}:${HEAD_SHA}:${CODEX_REQUESTED_MODEL} -->"
-            fallback_marker="<!-- codex-review:${BASE_SHA}:${HEAD_SHA}:gpt-6.2-sol -->"
-            old_primary=gpt-5.3-codex-spark
-            if [[ "${REPOSITORY}" == 'Abrikosov-group/abrikosoff-academy' ]]; then old_primary=gpt-5.6-terra; fi
-            old_marker="<!-- codex-review:${BASE_SHA}:${HEAD_SHA}:${old_primary} -->"
-            old_fallback="<!-- codex-review:${BASE_SHA}:${HEAD_SHA}:gpt-5.6-sol -->"
-            coverage_marker="<!-- review-binary-coverage:sha256=${binary_manifest_sha256};files=${binary_files} -->"
-            reviews="$(gh api --paginate --slurp "repos/${REPOSITORY}/pulls/${PR_NUMBER}/reviews?per_page=100")"
-            existing="$(jq -c \
-              --arg marker "${marker}" \
-              --arg old_marker "${old_marker}" --arg old_fallback "${old_fallback}" --arg fallback_marker "${fallback_marker}" \
-              --arg fallback_enabled "${CODEX_FALLBACK_ENABLED:-false}" \
-              --arg coverage_marker "${coverage_marker}" \
-              --arg login "${REVIEW_PUBLISHER_LOGIN}" \
-              '[.[][]? | select(
-                .user.login == $login and .commit_id == env.HEAD_SHA and
-                ((.body // "") | startswith($marker + "\n") or startswith($old_marker + "\n") or
-                  ($fallback_enabled == "true" and
-                    (startswith($fallback_marker + "\n<!-- codex-fallback-profile:sol-xhigh-standard-v1 -->\n") or
-                     startswith($old_fallback + "\n<!-- codex-fallback-profile:sol-xhigh-standard-v1 -->\n")))) and
-                ((.body // "") | contains($coverage_marker))
-              )] | sort_by(.id) | last // null' \
-              <<< "${reviews}")"
-            if [[ "${existing}" != "null" ]]; then
-              if blocking_findings="$(jq -er '
-                [
-                  (.body // "") |
-                  match("<!-- review-findings:P0=(?<p0>[0-9]+);P1=(?<p1>[0-9]+);P2=(?<p2>[0-9]+) -->"; "g")
-                ] as $matches |
-                select(($matches | length) == 1) |
-                ($matches[0].captures | map({(.name): .string}) | add) as $counts |
-                [$counts.p0, $counts.p1, $counts.p2] |
-                map(tonumber) |
-                select(all(.[]; . <= 9007199254740991)) |
-                add |
-                select(. <= 9007199254740991)
-              ' <<< "${existing}")"; then
-                review_model="$(jq -er '.body | split("\n")[0] | split(":")[-1] | split(" ")[0]' <<< "${existing}")"
-                echo "review_model=${review_model}" >> "${GITHUB_OUTPUT}"
-                codex_needed=false
-                echo "blocking_findings=${blocking_findings}" >> "${GITHUB_OUTPUT}"
-                echo "Актуальное ревью Codex (${review_model}) для точного binary manifest уже существует"
-                if [[ "${DEEPSEEK_ENABLED:-false}" != "true" ]]; then
-                  echo "needed=false" >> "${GITHUB_OUTPUT}"
-                  exit 0
-                fi
+            blocking_findings="$(
+              gh api --paginate --slurp "repos/${REPOSITORY}/pulls/${PR_NUMBER}/reviews?per_page=100" |
+                BINARY_MANIFEST_SHA256="${binary_manifest_sha256}" BINARY_FILES="${binary_files}" \
+                node "${REVIEW_TOOLS_DIR}/review-history.mjs" codex
+            )"
+            if [[ "${blocking_findings}" =~ ^[0-9]+$ ]]; then
+              codex_needed=false
+              echo "blocking_findings=${blocking_findings}" >> "${GITHUB_OUTPUT}"
+              echo "Актуальное ревью Codex для точного binary manifest уже существует"
+              if [[ "${DEEPSEEK_ENABLED:-false}" != "true" ]]; then
+                echo "needed=false" >> "${GITHUB_OUTPUT}"
+                exit 0
               fi
-              echo "::notice::Существующее ревью Codex не содержит доверенных метрик или exact manifest marker"
             fi
           fi
           echo "needed=${codex_needed}" >> "${GITHUB_OUTPUT}"
@@ -999,6 +984,7 @@ jobs:
           CODEX_ACCOUNT_PROFILE_ROOT: ${{ inputs.codex_profile_root }}
         run: |
           set -euo pipefail
+          cp "${REVIEW_TOOLS_DIR}/review-profile.mjs" .review-input/codex/review-profile.mjs
           cp "${REVIEW_TOOLS_DIR}/run-codex-review.mjs" .review-input/codex/run-codex-review.mjs
           if [[ -n "${CODEX_ACCOUNT_PROFILE_ROOT}" ]]; then
             cp "${REVIEW_TOOLS_DIR}/codex-account-diagnostic.mjs" .review-input/codex/codex-account-diagnostic.mjs
@@ -1015,7 +1001,7 @@ jobs:
           retention-days: 1
 
   analyze-deepseek:
-    name: Независимое ревью DeepSeek Flash max
+    name: Независимое ревью DeepSeek max
     needs: [context, start-status, prepare-codex]
     if: inputs.deepseek_enabled && needs.context.outputs.mode == 'all'
     # Анализ только через API DeepSeek: без CLI-подписки и без защищённого состояния на runner,
@@ -1029,6 +1015,8 @@ jobs:
       pull-requests: read
     outputs:
       state: ${{ steps.review.outputs.state }}
+      analysis_attempt: ${{ github.run_attempt }}
+      profile_sha256: ${{ steps.review.outputs.profile_sha256 }}
     steps:
       - name: Проверить доверенный Runner оркестрации
         shell: bash
@@ -1042,9 +1030,9 @@ jobs:
           test "${RUNNER_NAME}" = "${EXPECTED_RUNNER_NAME}"
 
       - name: Получить доверенный контроллер DeepSeek
-        uses: Abrikosov-group/.github/.github/actions/review-tools@4fc9c20a6fdd12126fe04c105141cccdaee04ad2
+        uses: Abrikosov-group/.github/.github/actions/review-tools@4d0ad14441da044cd187c6fb670fdea3c7ab7fc4
         with:
-          manifest-sha256: 73fb378a52cdc76ca64edf35de01d3be00112b4edbf3acd85b9289a3de5776dd
+          manifest-sha256: f8b88618d72d91a9c80f9d04fccc5a63c6b070a41c04aaf232a369932f915e52
       - name: Подготовить Node.js
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
@@ -1058,6 +1046,7 @@ jobs:
       - name: Выполнить один независимый запуск DeepSeek
         id: review
         env:
+          REVIEW_DEEPSEEK_MODEL: ${{ needs.context.outputs.deepseek_model }}
           DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ inputs.pr_number }}
@@ -1081,7 +1070,7 @@ jobs:
         env:
           RESULT: ${{ steps.review.outputs.state }}
         run: |
-          echo "DeepSeek Flash / max: ${RESULT:-отчёт недоступен}. Отсутствие отчёта не является разрешением или запретом слияния; полученные замечания требуют разбора." >> "$GITHUB_STEP_SUMMARY"
+          echo "DeepSeek / max: ${RESULT:-отчёт недоступен}. Отсутствие отчёта не является разрешением или запретом слияния; полученные замечания требуют разбора." >> "$GITHUB_STEP_SUMMARY"
 
   publish-deepseek:
     name: Опубликовать отдельное ревью DeepSeek
@@ -1107,9 +1096,9 @@ jobs:
           test "${RUNNER_NAME}" = "${EXPECTED_RUNNER_NAME}"
 
       - name: Получить доверенный издатель DeepSeek
-        uses: Abrikosov-group/.github/.github/actions/review-tools@4fc9c20a6fdd12126fe04c105141cccdaee04ad2
+        uses: Abrikosov-group/.github/.github/actions/review-tools@4d0ad14441da044cd187c6fb670fdea3c7ab7fc4
         with:
-          manifest-sha256: 73fb378a52cdc76ca64edf35de01d3be00112b4edbf3acd85b9289a3de5776dd
+          manifest-sha256: f8b88618d72d91a9c80f9d04fccc5a63c6b070a41c04aaf232a369932f915e52
       - name: Подготовить Node.js
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
@@ -1123,7 +1112,7 @@ jobs:
       - name: Получить отдельный отчёт DeepSeek
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: deepseek-review-output-${{ github.run_id }}-${{ github.run_attempt }}
+          name: deepseek-review-output-${{ github.run_id }}-${{ needs.analyze-deepseek.outputs.analysis_attempt }}
           path: .review-output/deepseek
       - name: Получить токен доверенного издателя
         if: inputs.review_gate_app_client_id != ''
@@ -1138,6 +1127,8 @@ jobs:
           PR_NUMBER: ${{ inputs.pr_number }}
           BASE_SHA: ${{ needs.context.outputs.base_sha }}
           HEAD_SHA: ${{ needs.context.outputs.head_sha }}
+          REVIEW_ANALYSIS_ATTEMPT: ${{ needs.analyze-deepseek.outputs.analysis_attempt }}
+          REVIEW_PROFILE_SHA256: ${{ needs.analyze-deepseek.outputs.profile_sha256 }}
           DEEPSEEK_INPUT: ${{ github.workspace }}/.review-input/codex
           DEEPSEEK_OUTPUT: ${{ github.workspace }}/.review-output/deepseek
           REVIEW_PUBLISHER_LOGIN: ${{ needs.start-status.outputs.publisher_login }}
@@ -1153,6 +1144,8 @@ jobs:
       labels: ${{ inputs.codex_runner_label }}
     timeout-minutes: ${{ inputs.codex_fallback_enabled && 45 || 25 }}
     outputs:
+      analysis_attempt: ${{ github.run_attempt }}
+      profile_sha256: ${{ steps.analyze.outputs.profile_sha256 }}
       review_model: ${{ steps.analyze.outputs.review_model }}
       fallback_used: ${{ steps.analyze.outputs.fallback_used }}
     permissions:
@@ -1195,6 +1188,8 @@ jobs:
         shell: bash
         env:
           CODEX_ACCOUNT_PROFILE_ROOT: ${{ inputs.codex_profile_root }}
+          REVIEW_CODEX_MODEL: ${{ needs.context.outputs.codex_model }}
+          REVIEW_CODEX_FALLBACK_MODEL: ${{ needs.context.outputs.codex_fallback_model }}
           DIAGNOSTIC_REPORT: ${{ runner.temp }}/codex-review-${{ github.run_id }}-${{ github.run_attempt }}/codex-account-diagnostic.json
         run: |
           set -euo pipefail
@@ -1256,7 +1251,8 @@ jobs:
           HEAD_SHA: ${{ needs.context.outputs.head_sha }}
           CODEX_FALLBACK_ENABLED: ${{ inputs.codex_fallback_enabled }}
           CODEX_ACCOUNT_PROFILE_ROOT: ${{ inputs.codex_profile_root }}
-          REVIEW_MODEL: ${{ needs.prepare-codex.outputs.review_model }}
+          REVIEW_MODEL: ${{ needs.context.outputs.codex_model }}
+          REVIEW_CODEX_FALLBACK_MODEL: ${{ needs.context.outputs.codex_fallback_model }}
         run: |
           set -euo pipefail
           node "${REVIEW_ROOT}/input/run-codex-review.mjs"
@@ -1274,7 +1270,9 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: codex-review-output
-          path: ${{ runner.temp }}/codex-review-${{ github.run_id }}-${{ github.run_attempt }}/output/review.json
+          path: |
+            ${{ runner.temp }}/codex-review-${{ github.run_id }}-${{ github.run_attempt }}/output/review.json
+            ${{ runner.temp }}/codex-review-${{ github.run_id }}-${{ github.run_attempt }}/output/profile.json
           if-no-files-found: error
           retention-days: 1
 
@@ -1337,9 +1335,9 @@ jobs:
           path: .review-output/codex
 
       - name: Получить доверенный издатель версии workflow
-        uses: Abrikosov-group/.github/.github/actions/review-tools@4fc9c20a6fdd12126fe04c105141cccdaee04ad2
+        uses: Abrikosov-group/.github/.github/actions/review-tools@4d0ad14441da044cd187c6fb670fdea3c7ab7fc4
         with:
-          manifest-sha256: 73fb378a52cdc76ca64edf35de01d3be00112b4edbf3acd85b9289a3de5776dd
+          manifest-sha256: f8b88618d72d91a9c80f9d04fccc5a63c6b070a41c04aaf232a369932f915e52
 
       - name: Опубликовать атомарное ревью Codex
         id: publish
@@ -1349,7 +1347,11 @@ jobs:
           PR_NUMBER: ${{ inputs.pr_number }}
           BASE_SHA: ${{ needs.context.outputs.base_sha }}
           HEAD_SHA: ${{ needs.context.outputs.head_sha }}
-          REVIEW_MODEL: ${{ needs.analyze-codex.outputs.review_model }}
+          REVIEW_ROLE: codex
+          CODEX_FALLBACK_ENABLED: ${{ inputs.codex_fallback_enabled }}
+          REVIEW_PROFILE_FILE: ${{ github.workspace }}/.review-output/codex/profile.json
+          REVIEW_ANALYSIS_ATTEMPT: ${{ needs.analyze-codex.outputs.analysis_attempt }}
+          REVIEW_PROFILE_SHA256: ${{ needs.analyze-codex.outputs.profile_sha256 }}
           REVIEW_JSON_FILE: ${{ github.workspace }}/.review-output/codex/review.json
           DIFF_PATH: ${{ github.workspace }}/.review-input/codex/pull-request.diff
           BINARY_MANIFEST_PATH: ${{ github.workspace }}/.review-input/codex/binary-manifest.json
@@ -1374,6 +1376,8 @@ jobs:
       issues: read
       pull-requests: read
     outputs:
+      analysis_attempt: ${{ github.run_attempt }}
+      profile_sha256: ${{ steps.profile.outputs.profile_sha256 }}
       review_needed: ${{ steps.existing.outputs.needed }}
       blocking_findings: ${{ steps.existing.outputs.blocking_findings }}
       binary_files: ${{ steps.input.outputs.binary_files }}
@@ -1427,9 +1431,9 @@ jobs:
           fi
 
       - name: Получить доверенную утилиту подготовки входа
-        uses: Abrikosov-group/.github/.github/actions/review-tools@4fc9c20a6fdd12126fe04c105141cccdaee04ad2
+        uses: Abrikosov-group/.github/.github/actions/review-tools@4d0ad14441da044cd187c6fb670fdea3c7ab7fc4
         with:
-          manifest-sha256: 73fb378a52cdc76ca64edf35de01d3be00112b4edbf3acd85b9289a3de5776dd
+          manifest-sha256: f8b88618d72d91a9c80f9d04fccc5a63c6b070a41c04aaf232a369932f915e52
 
       - name: Подготовить безопасный вход
         id: input
@@ -1536,7 +1540,6 @@ jobs:
           REUSE_EXISTING_REVIEWS: ${{ inputs.reuse_existing_reviews }}
           BINARY_MANIFEST_SHA256: ${{ steps.input.outputs.binary_manifest_sha256 }}
           BINARY_FILES: ${{ steps.input.outputs.binary_files }}
-          CLAUDE_REVIEW_MODEL: ${{ inputs.claude_model }}
         run: |
           set -euo pipefail
 
@@ -1545,54 +1548,17 @@ jobs:
             exit 0
           fi
 
-          marker="<!-- claude-review:${BASE_SHA}:${HEAD_SHA}:${CLAUDE_REVIEW_MODEL} -->"
-          coverage_marker="<!-- review-binary-coverage:sha256=${BINARY_MANIFEST_SHA256};files=${BINARY_FILES} -->"
-          reviews="$(gh api --paginate --slurp "repos/${REPOSITORY}/pulls/${PR_NUMBER}/reviews?per_page=100")"
-          old_marker="<!-- claude-review:${BASE_SHA}:${HEAD_SHA}:claude-opus-5-5 -->"
-          # Издатели b2b7c12 и aa7bc8a проверяли profile.json до публикации, но не ставили метку профиля.
-          existing="$(jq -c --arg old_marker "${old_marker}" --arg marker "${marker}" --arg coverage_marker "${coverage_marker}" --arg login "${REVIEW_PUBLISHER_LOGIN}" \
-            'def legacy_opus55:
-              (env.REPOSITORY == "Abrikosov-group/.github" or env.REPOSITORY == "Abrikosov-group/abrikosoff-academy") and
-              .user.login == "github-actions[bot]" and .user.id == 41898282 and .state == "COMMENTED" and
-              ((.body // "" | split("\n")) as $lines |
-                $lines[0] == $old_marker and
-                ($lines[1] // "" | test("^<!-- review-findings:P0=[0-9]+;P1=[0-9]+;P2=[0-9]+ -->$")) and
-                $lines[2] == $coverage_marker and
-                $lines[3:7] == ["### Ревью Claude", "", "**Модель:** Claude Opus 5.5, усилие `xhigh`.", ""] and
-                $lines[-1] == ("_Проверен commit `" + env.HEAD_SHA + "`._") and
-                ($lines[7:] | join("\n") | test("<!-- (claude-(review|profile)|review-(binary-coverage|findings)):") | not));
-            [.[][]? | select(
-              .user.login == $login and .commit_id == env.HEAD_SHA and
-              (((.body // "" | startswith($marker + "\n")) and
-                (env.CLAUDE_REVIEW_MODEL != "claude-opus-5-6" or
-                 (.body // "" | startswith($marker + "\n<!-- claude-profile:opus-5-6-xhigh-standard-v1 -->\n")))) or
-                (env.CLAUDE_REVIEW_MODEL == "claude-opus-5-6" and
-                 ((.body // "" | startswith($old_marker + "\n<!-- claude-profile:opus-5-5-xhigh-standard-v1 -->\n")) or legacy_opus55))) and
-              (.body // "" | contains($coverage_marker))
-            )] | sort_by(.id) | last // null' \
-            <<< "${reviews}")"
-          if [[ "${existing}" != "null" ]]; then
-            if blocking_findings="$(jq -er '
-              [
-                (.body // "") |
-                match("<!-- review-findings:P0=(?<p0>[0-9]+);P1=(?<p1>[0-9]+);P2=(?<p2>[0-9]+) -->"; "g")
-              ] as $matches |
-              select(($matches | length) == 1) |
-              ($matches[0].captures | map({(.name): .string}) | add) as $counts |
-              [$counts.p0, $counts.p1, $counts.p2] |
-              map(tonumber) |
-              select(all(.[]; . <= 9007199254740991)) |
-              add |
-              select(. <= 9007199254740991)
-            ' <<< "${existing}")"; then
-              echo "needed=false" >> "${GITHUB_OUTPUT}"
-              echo "blocking_findings=${blocking_findings}" >> "${GITHUB_OUTPUT}"
-              echo "Актуальное ревью Claude уже существует"
-              exit 0
-            fi
-            echo "::notice::Существующее ревью Claude не содержит доверенных метрик; модель будет запущена повторно"
+          blocking_findings="$(
+            gh api --paginate --slurp "repos/${REPOSITORY}/pulls/${PR_NUMBER}/reviews?per_page=100" |
+              node "${REVIEW_TOOLS_DIR}/review-history.mjs" claude
+          )"
+          if [[ "${blocking_findings}" =~ ^[0-9]+$ ]]; then
+            echo "needed=false" >> "${GITHUB_OUTPUT}"
+            echo "blocking_findings=${blocking_findings}" >> "${GITHUB_OUTPUT}"
+            echo "Актуальное ревью Claude уже существует"
+          else
+            echo "needed=true" >> "${GITHUB_OUTPUT}"
           fi
-          echo "needed=true" >> "${GITHUB_OUTPUT}"
 
       - name: Передать безопасный вход издателю
         if: steps.existing.outputs.needed == 'true'
@@ -1653,7 +1619,7 @@ jobs:
           fi
           echo "allowed_bots=$(sed 's/\[bot\]//g' <<< "${TRUSTED_AUTOMATIC_BOT_LOGINS}")" >> "${GITHUB_OUTPUT}"
 
-      - name: Подготовить закреплённый CLI Claude с поддержкой Opus 5.6
+      - name: Подготовить закреплённый CLI Claude
         if: steps.existing.outputs.needed == 'true'
         shell: bash
         env:
@@ -1680,7 +1646,7 @@ jobs:
         env:
           CLAUDE_CODE_DISABLE_FAST_MODE: "1"
           CLAUDE_CODE_NO_MODEL_FALLBACK: "1"
-          ANTHROPIC_DEFAULT_HAIKU_MODEL: ${{ inputs.claude_model }}
+          ANTHROPIC_DEFAULT_HAIKU_MODEL: ${{ needs.context.outputs.claude_model }}
         with:
           path_to_claude_code_executable: ${{ runner.temp }}/claude-review-${{ github.run_id }}-${{ github.run_attempt }}/bin/claude
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
@@ -1719,7 +1685,7 @@ jobs:
             Для каждого замечания выбери точную изменённую строку diff. Если существенных
             дефектов нет, верни пустой массив `findings`.
           claude_args: |
-            --model ${{ inputs.claude_model }}
+            --model ${{ needs.context.outputs.claude_model }}
             --settings '{"fastMode":false}'
             --effort xhigh
             --safe-mode
@@ -1750,13 +1716,17 @@ jobs:
           retention-days: 1
 
       - name: Сохранить результат Claude для доверенного издателя
+        id: profile
         if: steps.existing.outputs.needed == 'true'
         shell: bash
         env:
+          PR_NUMBER: ${{ inputs.pr_number }}
+          BASE_SHA: ${{ needs.context.outputs.base_sha }}
+          HEAD_SHA: ${{ needs.context.outputs.head_sha }}
           REVIEW_JSON: ${{ steps.claude.outputs.structured_output }}
           REVIEW_ROOT: ${{ runner.temp }}/claude-review-${{ github.run_id }}-${{ github.run_attempt }}
           EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
-          CLAUDE_REVIEW_MODEL: ${{ inputs.claude_model }}
+          CLAUDE_REVIEW_MODEL: ${{ needs.context.outputs.claude_model }}
         run: |
           set -euo pipefail
           output_dir="${REVIEW_ROOT}/output"
@@ -1766,23 +1736,7 @@ jobs:
             (keys == ["findings"]) and
             (.findings | type == "array" and length <= 20)
           ' "${output_dir}/review.json" > /dev/null
-          actual_models='[]'
-          if [[ -n "${EXECUTION_FILE}" && -f "${EXECUTION_FILE}" ]]; then
-            actual_models="$(jq -c '
-              [.[] | select(.type == "result") | (.modelUsage // {}) |
-                to_entries[] | (.value.canonicalModel // .key)] | unique
-            ' "${EXECUTION_FILE}")"
-          fi
-          jq -n --arg requested "${CLAUDE_REVIEW_MODEL}" --argjson actual "${actual_models}" '
-            {requested_model:$requested, actual_models:$actual,
-             requested_effort:"xhigh", fast:false, automatic_fallback:false}
-          ' > "${output_dir}/profile.json"
-          jq -c . "${output_dir}/profile.json"
-          if [[ "${CLAUDE_REVIEW_MODEL}" == claude-opus-5-6 ]] &&
-             ! jq -e '.actual_models == ["claude-opus-5-6"]' "${output_dir}/profile.json" > /dev/null; then
-            echo "::error::Фактическая модель Opus 5.6 не подтверждена; ревью не будет опубликовано"
-            exit 1
-          fi
+          node "${REVIEW_TOOLS_DIR}/review-profile.mjs"
 
       - name: Передать результат Claude доверенному издателю
         if: steps.existing.outputs.needed == 'true'
@@ -1850,9 +1804,9 @@ jobs:
           persist-credentials: false
 
       - name: Получить доверенные утилиты из организации
-        uses: Abrikosov-group/.github/.github/actions/review-tools@4fc9c20a6fdd12126fe04c105141cccdaee04ad2
+        uses: Abrikosov-group/.github/.github/actions/review-tools@4d0ad14441da044cd187c6fb670fdea3c7ab7fc4
         with:
-          manifest-sha256: 73fb378a52cdc76ca64edf35de01d3be00112b4edbf3acd85b9289a3de5776dd
+          manifest-sha256: f8b88618d72d91a9c80f9d04fccc5a63c6b070a41c04aaf232a369932f915e52
 
       - name: Получить вход, который анализировал Claude
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
@@ -1944,7 +1898,9 @@ jobs:
           PR_NUMBER: ${{ inputs.pr_number }}
           BASE_SHA: ${{ needs.context.outputs.base_sha }}
           HEAD_SHA: ${{ needs.context.outputs.head_sha }}
-          REVIEW_MODEL: ${{ inputs.claude_model }}
+          REVIEW_ROLE: claude
+          REVIEW_ANALYSIS_ATTEMPT: ${{ needs.analyze-claude.outputs.analysis_attempt }}
+          REVIEW_PROFILE_SHA256: ${{ needs.analyze-claude.outputs.profile_sha256 }}
           REVIEW_PROFILE_FILE: ${{ github.workspace }}/.review-output/claude/profile.json
           REVIEW_JSON_FILE: ${{ github.workspace }}/.review-output/claude/review.json
           DIFF_PATH: ${{ github.workspace }}/.review-input/trusted/pull-request.diff
@@ -1953,13 +1909,6 @@ jobs:
           REVIEW_PUBLISHER_LOGIN: ${{ needs.start-status.outputs.publisher_login }}
         run: |
           set -euo pipefail
-          if [[ "${REVIEW_MODEL}" == claude-opus-5-6 ]]; then
-            jq -e '
-              .requested_model == "claude-opus-5-6" and
-              .actual_models == ["claude-opus-5-6"] and
-              .requested_effort == "xhigh" and .fast == false and .automatic_fallback == false
-            ' "${REVIEW_PROFILE_FILE}" > /dev/null
-          fi
           node "${REVIEW_TOOLS_DIR}/publish-claude-review.mjs"
 
 
@@ -1996,7 +1945,7 @@ jobs:
       CODEX_PREPARE_RESULT: ${{ needs.prepare-codex.result }}
       CODEX_REVIEW_NEEDED: ${{ needs.prepare-codex.outputs.review_needed }}
       CODEX_ANALYZE_RESULT: ${{ needs.analyze-codex.result }}
-      CODEX_REVIEW_MODEL: ${{ needs.analyze-codex.outputs.review_model || needs.prepare-codex.outputs.review_model }}
+      CODEX_REVIEW_MODEL: ${{ needs.analyze-codex.outputs.review_model }}
       CODEX_REQUESTED_MODEL_LABEL: ${{ needs.context.outputs.codex_model_label }}
       PROFILE_CHECK: ${{ needs.context.outputs.profile_check }}
       CLAUDE_MODEL_LABEL: ${{ needs.context.outputs.claude_model_label }}
@@ -2102,14 +2051,8 @@ jobs:
           fi
 
           codex_model_label="${CODEX_REQUESTED_MODEL_LABEL}"
-          if [[ "${CODEX_REVIEW_MODEL:-}" == "gpt-6.2-sol" ]]; then
-            codex_model_label='GPT-6.2 Sol'
-          elif [[ "${CODEX_REVIEW_MODEL:-}" == "gpt-5.6-sol" ]]; then
-            codex_model_label='GPT-5.6 Sol'
-          elif [[ "${CODEX_REVIEW_MODEL:-}" == "gpt-5.3-codex-spark" ]]; then
-            codex_model_label='GPT-5.3-Codex-Spark'
-          elif [[ "${CODEX_REVIEW_MODEL:-}" == "gpt-5.6-terra" ]]; then
-            codex_model_label='GPT-5.6 Terra'
+          if [[ -n "${CODEX_REVIEW_MODEL:-}" ]]; then
+            codex_model_label="Codex, запрос ${CODEX_REVIEW_MODEL}"
           fi
           codex_ok=false
           if [[ "${MODE}" == "claude" ]]; then
@@ -2119,7 +2062,7 @@ jobs:
             codex_line="- ❌ ${codex_model_label} (\`xhigh\`) — подготовка завершилась ошибкой"
           elif [[ "${CODEX_REVIEW_NEEDED}" == "false" ]]; then
             codex_ok=true
-            codex_line="- ✅ ${codex_model_label} (\`xhigh\`) — актуальное ревью уже существует"
+            codex_line="- ✅ Codex - актуальное ревью уже существует, модель указана в исходном отзыве"
           elif [[ "${CODEX_ANALYZE_RESULT}" == "success" &&
                   "${CODEX_PUBLISH_RESULT}" == "success" ]]; then
             codex_ok=true
@@ -2221,7 +2164,7 @@ jobs:
 
           deepseek_line=""
           if [[ "${MODE}" == "all" && "${DEEPSEEK_ENABLED:-false}" == "true" ]]; then
-            deepseek_line='DeepSeek Flash / max: отдельная независимая роль. Её исход и отчёт смотрите в журнале выполнения; итоги и счётчик основной пары ниже её не включают. Полученные замечания третьей роли также требуют разбора.'
+            deepseek_line='DeepSeek / max: отдельная независимая роль. Её исход и отчёт смотрите в журнале выполнения; итоги и счётчик основной пары ниже её не включают. Полученные замечания третьей роли также требуют разбора.'
           fi
           body="$(cat <<EOF
           ${marker}
