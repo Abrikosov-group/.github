@@ -41,6 +41,8 @@ jobs:
     timeout-minutes: 5
     env:
       CODEX_ACCOUNT_PROFILE_ROOT: ${{ inputs.profile_root }}
+      REVIEW_CODEX_MODEL: ${{ vars.REVIEW_CODEX_MODEL || 'gpt-6.3-astra' }}
+      REVIEW_CODEX_FALLBACK_MODEL: ${{ vars.REVIEW_CODEX_FALLBACK_MODEL || 'gpt-6.2-sol' }}
       EXPECTED_RUNNER_NAME: ${{ inputs.expected_runner_name }}
       EXPECTED_RUNNER_NAMES: ${{ inputs.expected_runner_names }}
 

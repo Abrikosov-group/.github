@@ -22,11 +22,13 @@ import {
   validateReviewJson,
 } from "./publish-claude-review.mjs";
 
+import { digest, runContext, telemetry } from "./review-profile.mjs";
+
 const BASE_SHA = "1".repeat(40);
 const HEAD_SHA = "2".repeat(40);
-const STANDARD_MODEL = "claude-sonnet-5";
-const DEEP_MODEL = "claude-opus-5-6";
-const SPARK_MODEL = "gpt-6.3-astra";
+const STANDARD = { role: "claude", ...telemetry("claude-test-A", []) };
+const OTHER = { role: "claude", ...telemetry("claude-test-B", ["served-distinct"]) };
+const CODEX = { role: "codex", ...telemetry("codex-test", ["codex-test"]) };
 
 function pullRequestFixture({
   baseSha = BASE_SHA,
@@ -106,6 +108,7 @@ function jsonResponse(value, status = 200) {
 }
 
 async function runMainWithFetch(fetchImplementation, environmentOverrides = {}) {
+  const { profile = STANDARD, ...overrides } = environmentOverrides;
   const environment = {
     GITHUB_REPOSITORY: "example/sawabook",
     PR_NUMBER: "55",
@@ -113,11 +116,19 @@ async function runMainWithFetch(fetchImplementation, environmentOverrides = {}) 
     HEAD_SHA,
     GH_TOKEN: "test-token-without-production-access",
     REVIEW_DRAFTS: "false",
-    REVIEW_MODEL: STANDARD_MODEL,
+    REVIEW_ROLE: profile.role,
+    GITHUB_RUN_ID: "123", GITHUB_RUN_ATTEMPT: "1",
     REVIEW_JSON: JSON.stringify({ findings: [] }),
     BINARY_MANIFEST_JSON: JSON.stringify(binaryManifest()),
-    ...environmentOverrides,
+    ...overrides,
   };
+  const directory = mkdtempSync(join(tmpdir(), "publish-proof-"));
+  const report = environment.REVIEW_JSON_FILE ? readFileSync(environment.REVIEW_JSON_FILE) : environment.REVIEW_JSON;
+  const proof = JSON.stringify({ ...profile, snapshot: runContext(environment), reportHash: digest(report),
+    requested_effort: "xhigh", fast: false, automatic_fallback: false });
+  environment.REVIEW_PROFILE_FILE = join(directory, "profile.json");
+  environment.REVIEW_PROFILE_SHA256 = digest(proof);
+  writeFileSync(environment.REVIEW_PROFILE_FILE, proof);
   const previousEnvironment = new Map(
     Object.keys(environment).map((key) => [key, process.env[key]]),
   );
@@ -133,6 +144,7 @@ async function runMainWithFetch(fetchImplementation, environmentOverrides = {}) 
   try {
     await main();
   } finally {
+    rmSync(directory, { recursive: true, force: true });
     globalThis.fetch = previousFetch;
     console.log = previousLog;
     console.warn = previousWarn;
@@ -373,13 +385,14 @@ test("сохраняет LEFT и RIGHT anchors при rename", () => {
 
 test("создаёт одно review с итогом и inline comments", () => {
   const review = validateReviewJson(validReview());
-  const payload = buildReviewPayload(review, BASE_SHA, HEAD_SHA, STANDARD_MODEL);
+  const payload = buildReviewPayload(review, BASE_SHA, HEAD_SHA, STANDARD);
 
   assert.equal(payload.event, "COMMENT");
   assert.equal(payload.commit_id, HEAD_SHA);
   assert.match(payload.body, /P0 — 0, P1 — 1, P2 — 0/u);
-  assert.ok(payload.body.startsWith(reviewMarker(BASE_SHA, HEAD_SHA, STANDARD_MODEL)));
-  assert.match(payload.body, /Claude Sonnet 5, усилие `xhigh`/u);
+  assert.ok(payload.body.startsWith(reviewMarker(BASE_SHA, HEAD_SHA, STANDARD)));
+  assert.match(payload.body, /claude-test-A.*Запрошенное усилие `xhigh`/u);
+  assert.match(payload.body, /⚠️ Модель автора не подтверждена/u);
   assert.deepEqual(payload.comments, [
     {
       path: "src/example.ts",
@@ -400,7 +413,7 @@ test("публикует точную границу бинарного анал
     { findings: [] },
     BASE_SHA,
     HEAD_SHA,
-    STANDARD_MODEL,
+    STANDARD,
     { binaryManifest: manifest },
   );
 
@@ -434,80 +447,49 @@ test("публикует точную границу бинарного анал
 });
 
 test("создаёт итог без inline comments при пустом результате", () => {
-  const payload = buildReviewPayload({ findings: [] }, BASE_SHA, HEAD_SHA, STANDARD_MODEL);
+  const payload = buildReviewPayload({ findings: [] }, BASE_SHA, HEAD_SHA, STANDARD);
   assert.deepEqual(payload.comments, []);
   assert.match(payload.body, /Существенных проблем не найдено\./u);
 });
 
-test("различает обычное и углублённое ревью одного diff", () => {
-  const standardMarker = reviewMarker(BASE_SHA, HEAD_SHA, STANDARD_MODEL);
-  const deepMarker = reviewMarker(BASE_SHA, HEAD_SHA, DEEP_MODEL);
-  const deepPayload = buildReviewPayload({ findings: [] }, BASE_SHA, HEAD_SHA, DEEP_MODEL);
-
-  assert.notEqual(standardMarker, deepMarker);
-  assert.match(deepPayload.body, /Claude Opus 5\.6, усилие `xhigh`/u);
-  assert.throws(
-    () => reviewMarker(BASE_SHA, HEAD_SHA, "claude-unknown-5"),
-    /REVIEW_MODEL/u,
-  );
+test("Модель запроса отделена от подтверждения и роли, неизвестный профиль запрещён", () => {
+  const marker = reviewMarker(BASE_SHA, HEAD_SHA, OTHER);
+  assert.equal(marker, `<!-- claude-review:${BASE_SHA}:${HEAD_SHA}:claude-test-B -->\n<!-- claude-profile:xhigh-standard-v2 -->`);
+  const payload = buildReviewPayload({ findings: [] }, BASE_SHA, HEAD_SHA, OTHER);
+  assert.match(payload.body, /claude-test-B.*Подтверждённая модель.*served-distinct.*⚠️/u);
+  assert.throws(() => reviewMarker(BASE_SHA, HEAD_SHA, { ...OTHER, role: "unknown" }), /роль/u);
+  assert.throws(() => reviewMarker(BASE_SHA, HEAD_SHA, { ...OTHER, requested_model: "a b" }), /профиль/u);
+  assert.throws(() => reviewMarker(BASE_SHA, HEAD_SHA, { ...OTHER, automatic_fallback: true }), /профиль/u);
 });
 
-test("создаёт отдельное русское ревью GPT-6.3 Astra", () => {
-  const marker = reviewMarker(BASE_SHA, HEAD_SHA, SPARK_MODEL);
-  const payload = buildReviewPayload({ findings: [] }, BASE_SHA, HEAD_SHA, SPARK_MODEL);
-
-  assert.match(marker, /^<!-- codex-review:/u);
-  assert.ok(payload.body.startsWith(marker));
+test("У Codex собственный маркер даже при совпадении версий", () => {
+  const profile = { ...CODEX, ...telemetry("claude-test-A", ["claude-test-A"]) };
+  const payload = buildReviewPayload({ findings: [] }, BASE_SHA, HEAD_SHA, profile);
+  assert.match(payload.body, /^<!-- codex-review:/u);
   assert.match(payload.body, /### Ревью Codex/u);
-  assert.match(payload.body, /GPT-6\.3 Astra, усилие `xhigh`/u);
-  assert.notEqual(marker, reviewMarker(BASE_SHA, HEAD_SHA, STANDARD_MODEL));
+  assert.match(payload.body, /claude-test-A.*Запрошенное усилие `xhigh`/u);
+  assert.doesNotMatch(payload.body, /⚠️|codex-fallback-profile/u);
+  assert.notEqual(reviewMarker(BASE_SHA, HEAD_SHA, profile), reviewMarker(BASE_SHA, HEAD_SHA, STANDARD));
 });
 
-test("Terra публикуется как отдельная модель без маркера резерва Sol", () => {
-  const model = "gpt-5.6-terra";
-  const marker = reviewMarker(BASE_SHA, HEAD_SHA, model);
-  const payload = buildReviewPayload({ findings: [] }, BASE_SHA, HEAD_SHA, model);
-  assert.ok(payload.body.startsWith(marker));
-  assert.match(payload.body, /GPT-5\.6 Terra, усилие `xhigh`/u);
-  assert.doesNotMatch(payload.body, /codex-fallback-profile/u);
-  assert.notEqual(marker, reviewMarker(BASE_SHA, HEAD_SHA, SPARK_MODEL));
-});
-
-test("Opus повторно используется для точного коммита и проверенного профиля", async () => {
-  const payload = buildReviewPayload({ findings: [] }, BASE_SHA, HEAD_SHA, DEEP_MODEL);
-  const marker = "<!-- claude-profile:opus-5-6-xhigh-standard-v1 -->";
-  assert.ok(payload.body.includes(marker));
-  for (const [sha, body, expected] of [
-    [HEAD_SHA, payload.body, false],
-    [BASE_SHA, payload.body, true],
-    [HEAD_SHA, payload.body.replace(marker, ""), true],
-  ]) {
-    const needed = await withFetch(async (url) => String(url).includes("/reviews?")
-      ? jsonResponse([{ id: 100, commit_id: sha, user: { login: "github-actions[bot]" }, body }])
-      : jsonResponse(pullRequestFixture()),
-    () => reviewNeeded({ repository: "example/sawabook", pullNumber: 55,
-      baseSha: BASE_SHA, headSha: HEAD_SHA, reviewModel: DEEP_MODEL, token: "test-token" }));
-    assert.equal(needed, expected);
-  }
-});
-
-test("резерв публикуется как Sol и переиспользуется только с согласованным профилем", async () => {
-  const model = "gpt-6.2-sol";
-  const payload = buildReviewPayload({ findings: [] }, BASE_SHA, HEAD_SHA, model);
-  assert.match(payload.body, /GPT-6\.2 Sol, усилие `xhigh`/u);
-  assert.match(payload.body, /<!-- codex-fallback-profile:sol-xhigh-standard-v1 -->/u);
-  assert.doesNotMatch(payload.body, /GPT-6\.3 Astra/u);
-  for (const profile of ["", "<!-- codex-fallback-profile:sol-xhigh-standard-v1 -->"]) {
-    let reads = 0;
-    const needed = await withFetch(async () => {
-      reads++;
-      return reads === 1 ? jsonResponse(pullRequestFixture()) : jsonResponse([{
-        id: 100, commit_id: HEAD_SHA, user: { login: "github-actions[bot]" },
-        body: `${reviewMarker(BASE_SHA, HEAD_SHA, model)}\n${findingsMarker()}\n${profile}`,
-      }]);
-    }, () => reviewNeeded({ repository: "example/sawabook", pullNumber: 55,
-      baseSha: BASE_SHA, headSha: HEAD_SHA, reviewModel: model, token: "test-token" }));
-    assert.equal(needed, profile === "");
+test("Только верный профиль, роль и снимок разрешают повторное использование", async () => {
+  const reserve = { ...CODEX, automatic_fallback: true };
+  for (const profile of [OTHER, CODEX, reserve]) {
+    const { body } = buildReviewPayload({ findings: [] }, BASE_SHA, HEAD_SHA, profile);
+    for (const [sha, text, fallbackEnabled, expected] of [
+      [HEAD_SHA, body, true, false],
+      [HEAD_SHA, body, false, profile === reserve],
+      [BASE_SHA, body, true, true],
+      [HEAD_SHA, body.replace("xhigh-standard-v2", "high-standard-v2"), true, true],
+      [HEAD_SHA, body.replace(BASE_SHA, HEAD_SHA), true, true],
+    ]) {
+      const needed = await withFetch(async url => String(url).includes("/reviews?")
+        ? jsonResponse([{ id: 100, commit_id: sha, user: { login: "github-actions[bot]" }, body: text }])
+        : jsonResponse(pullRequestFixture()),
+      () => reviewNeeded({ repository: "example/sawabook", pullNumber: 55, fallbackEnabled,
+        baseSha: BASE_SHA, headSha: HEAD_SHA, role: profile.role, token: "test-token" }));
+      assert.equal(needed, expected);
+    }
   }
 });
 
@@ -532,7 +514,7 @@ test("читает структурированный результат Codex �
         html_url: "https://github.com/example/sawabook/pull/55#spark-review",
       });
     }, {
-      REVIEW_MODEL: SPARK_MODEL,
+      profile: CODEX,
       REVIEW_JSON: "",
       REVIEW_JSON_FILE: reviewPath,
     });
@@ -541,7 +523,7 @@ test("читает структурированный результат Codex �
   }
 
   const payload = JSON.parse(calls[3].options.body);
-  assert.match(payload.body, /GPT-6\.3 Astra/u);
+  assert.match(payload.body, /codex-test/u);
 });
 
 test("до запуска Claude пропускает дубликат и устаревшее событие", async () => {
@@ -550,11 +532,11 @@ test("до запуска Claude пропускает дубликат и уст
     pullNumber: 55,
     baseSha: BASE_SHA,
     headSha: HEAD_SHA,
-    reviewModel: STANDARD_MODEL,
+    role: STANDARD.role,
     token: "test-token-without-production-access",
   };
   const currentPullRequest = pullRequestFixture();
-  const marker = reviewMarker(BASE_SHA, HEAD_SHA, STANDARD_MODEL);
+  const marker = reviewMarker(BASE_SHA, HEAD_SHA, STANDARD);
 
   const duplicateCalls = [];
   const duplicateNeeded = await withFetch(async (url) => {
@@ -670,7 +652,7 @@ test("публикует итог и comments одним API-запросом п
   assert.match(calls[3].url, /\/pulls\/55\/reviews$/u);
   const payload = JSON.parse(calls[3].options.body);
   assert.deepEqual(payload.comments, []);
-  assert.ok(payload.body.startsWith(reviewMarker(BASE_SHA, HEAD_SHA, STANDARD_MODEL)));
+  assert.ok(payload.body.startsWith(reviewMarker(BASE_SHA, HEAD_SHA, STANDARD)));
 });
 
 test("не публикует результат, если PR закрыт или возвращён в Draft", async () => {
@@ -792,7 +774,7 @@ test("публикует замечание с неверной привязко
 
 test("не публикует повторное ревью того же diff", async () => {
   const calls = [];
-  const marker = reviewMarker(BASE_SHA, HEAD_SHA, STANDARD_MODEL);
+  const marker = reviewMarker(BASE_SHA, HEAD_SHA, STANDARD);
 
   await runMainWithFetch(async (url, options) => {
     calls.push({ url: String(url), options });
@@ -815,7 +797,7 @@ test("не публикует повторное ревью того же diff",
 
 test("переиздаёт legacy-ревью без доверенных метрик", async () => {
   const calls = [];
-  const marker = reviewMarker(BASE_SHA, HEAD_SHA, STANDARD_MODEL);
+  const marker = reviewMarker(BASE_SHA, HEAD_SHA, STANDARD);
   const currentPullRequest = pullRequestFixture();
 
   await runMainWithFetch(async (url, options) => {
@@ -844,7 +826,7 @@ test("переиздаёт legacy-ревью без доверенных мет�
 
 test("ручной запуск публикует новое ревью даже для уже проверенного SHA", async () => {
   const calls = [];
-  const marker = reviewMarker(BASE_SHA, HEAD_SHA, STANDARD_MODEL);
+  const marker = reviewMarker(BASE_SHA, HEAD_SHA, STANDARD);
   const currentPullRequest = pullRequestFixture();
 
   await runMainWithFetch(async (url, options) => {
@@ -871,35 +853,33 @@ test("ручной запуск публикует новое ревью даж�
   assert.equal(calls[3].options.method, "POST");
 });
 
-test("публикует Opus после Sonnet для того же diff", async () => {
-  const calls = [];
-  const currentPullRequest = pullRequestFixture();
-  const standardMarker = reviewMarker(BASE_SHA, HEAD_SHA, STANDARD_MODEL);
-
-  await runMainWithFetch(async (url, options) => {
-    calls.push({ url: String(url), options });
-    if (calls.length === 1 || calls.length === 3 || calls.length === 5) {
-      return jsonResponse(currentPullRequest);
+test("После смены настроек до доставки и возврата версии свежий P1 сохраняется без повторной публикации", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "review-rollback-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const output = join(dir, "output");
+  const diff = join(dir, "diff");
+  writeFileSync(diff, fileDiff({ hunk: "@@ -1 +1 @@\n-old\n+new" }));
+  const legacy = `<!-- claude-review:${BASE_SHA}:${HEAD_SHA}:claude-sonnet-5 -->\n${findingsMarker()}\n${binaryCoverageMarker()}`;
+  const old = { id: 1, commit_id: HEAD_SHA, user: { login: "github-actions[bot]" }, body: legacy };
+  const reviews = [old];
+  let posts = 0;
+  const fake = async (url, options) => {
+    if (options.method === "POST") {
+      posts++;
+      reviews.unshift({ ...old, id: 2, body: JSON.parse(options.body).body });
+      return jsonResponse({ id: 2, html_url: "https://example.org/review/2" });
     }
-    if (calls.length === 2) {
-      return jsonResponse([
-        {
-          commit_id: HEAD_SHA, user: { login: "github-actions[bot]" },
-          body: standardMarker,
-          html_url: "https://github.com/example/sawabook/pull/55#standard-review",
-        },
-      ]);
-    }
-    return jsonResponse({
-      id: 43,
-      html_url: "https://github.com/example/sawabook/pull/55#deep-review",
-    });
-  }, { REVIEW_MODEL: DEEP_MODEL });
-
-  assert.equal(calls.length, 5);
-  const payload = JSON.parse(calls[3].options.body);
-  assert.ok(payload.body.startsWith(reviewMarker(BASE_SHA, HEAD_SHA, DEEP_MODEL)));
-  assert.match(payload.body, /Claude Opus 5\.6/u);
+    return jsonResponse(url.includes("/reviews?") ? reviews : pullRequestFixture());
+  };
+  await runMainWithFetch(fake, { profile: OTHER, FORCE_REVIEW: "true", REVIEW_CLAUDE_MODEL: "changed-before-publish",
+    REVIEW_JSON: JSON.stringify(validReview()), DIFF_PATH: diff, GITHUB_OUTPUT: output });
+  assert.ok(reviews[0].body.startsWith(reviewMarker(BASE_SHA, HEAD_SHA, OTHER)));
+  assert.match(reviews[0].body, /P1=1/u);
+  await runMainWithFetch(fake, { profile: STANDARD, FORCE_REVIEW: "false",
+    REVIEW_CLAUDE_MODEL: STANDARD.requested_model, GITHUB_OUTPUT: output });
+  assert.equal(posts, 1);
+  assert.equal(readFileSync(output, "utf8"), "blocking_findings=1\nblocking_findings=1\n");
+  assert.equal(old.body, legacy);
 });
 
 test("[6] помечает опубликованное ревью устаревшим при закрытии PR и падает закрыто", async () => {
@@ -940,7 +920,7 @@ test("[6] помечает опубликованное ревью устаре�
     const stalePayload = JSON.parse(calls[5].options.body);
     assert.equal(
       stalePayload.body,
-      buildStaleReviewBody(BASE_SHA, HEAD_SHA, STANDARD_MODEL),
+      buildStaleReviewBody(BASE_SHA, HEAD_SHA, STANDARD),
     );
     assert.match(stalePayload.body, /Ревью Claude устарело/u);
     assert.equal(readFileSync(outputPath, "utf8"), "");
@@ -963,14 +943,14 @@ test("[5] не публикует результат для устаревшег
 
 
 test("Draft opt-in публикует оба вида ревью и не повторяет доверенный отчёт", async () => {
-  for (const model of [STANDARD_MODEL, SPARK_MODEL]) {
+  for (const model of [STANDARD, CODEX]) {
     const calls = [];
     await runMainWithFetch(async (url, options) => {
       calls.push({ url: String(url), options });
       if ([1, 3, 5].includes(calls.length)) return jsonResponse(pullRequestFixture({ draft: true }));
       if (calls.length === 2) return jsonResponse([]);
       return jsonResponse({ id: 42, html_url: "https://github.com/example/sawabook/pull/55#review" });
-    }, { REVIEW_DRAFTS: "true", REVIEW_MODEL: model });
+    }, { REVIEW_DRAFTS: "true", profile: model });
     assert.equal(calls.length, 5);
     assert.equal(calls[3].options.method, "POST");
     let reads = 0;
@@ -980,7 +960,7 @@ test("Draft opt-in публикует оба вида ревью и не пов�
       return jsonResponse([{ commit_id: HEAD_SHA, user: { login: "github-actions[bot]" }, id: 42,
         body: `${reviewMarker(BASE_SHA, HEAD_SHA, model)}\n${findingsMarker()}\n${binaryCoverageMarker()}` }]);
     }, () => reviewNeeded({ repository: "example/sawabook", pullNumber: 55, baseSha: BASE_SHA,
-      headSha: HEAD_SHA, reviewModel: model, token: "test", reviewDrafts: true, binaryManifest: binaryManifest() }));
+      headSha: HEAD_SHA, role: model.role, token: "test", reviewDrafts: true, binaryManifest: binaryManifest() }));
     assert.equal(needed, false);
   }
 });

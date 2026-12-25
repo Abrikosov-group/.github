@@ -7,7 +7,10 @@ import { join } from "node:path";
 import test from "node:test";
 import { assertCurrentPR, attemptDiagnostic, codexInvocation, defaultRoundBudgetMs, executeCodex, fallbackReason, roundFailureSummary, runRound,
   slotTimeoutMs, DEFAULT_ATTEMPT_TIMEOUT_MS, FALLBACK_JOB_TIMEOUT_MS, JOB_TIMEOUT_RESERVE_MS, MIN_SLOT_TIMEOUT_MS,
-  PRIMARY_JOB_TIMEOUT_MS, PRIMARY_MODEL, FALLBACK_MODEL, TERRA_MODEL, PROFILE_LOCK_BUSY_CODE } from "./run-codex-review.mjs";
+  PRIMARY_JOB_TIMEOUT_MS, PROFILE_LOCK_BUSY_CODE } from "./run-codex-review.mjs";
+import { defaults, digest, verifyProfile } from "./review-profile.mjs";
+const { codex: PRIMARY_MODEL, fallback: FALLBACK_MODEL } = defaults;
+const TERRA_MODEL = "gpt-synthetic-other";
 
 const snapshot = { repository: "example/repo", pr: 1, base: "a".repeat(40), head: "b".repeat(40), runId: "12", runAttempt: 1 };
 const unavailable = { code: 1, events: JSON.stringify({ type: "error", message: `The '${PRIMARY_MODEL}' model is not supported when using Codex with a ChatGPT account.` }) };
@@ -77,7 +80,7 @@ test("unsupported Spark reserves exactly one Sol; same input, fresh directory, l
   assert.equal(h.calls[0].prompt, h.calls[1].prompt);
   assert.notEqual(h.calls[0].workDir, h.calls[1].workDir);
   assert.notEqual(h.calls[0].resultPath, h.calls[1].resultPath);
-  assert.equal(audit.acceptedModel, FALLBACK_MODEL);
+  assert.equal(audit.acceptedRequestedModel, FALLBACK_MODEL);
   assert.equal(audit.fallbackReserved, true);
   assert.equal(audit.attempts[1].previousId, audit.attempts[0].id);
   assert.equal(audit.attempts[1].reasoningEffort, "xhigh");
@@ -88,11 +91,57 @@ test("unsupported Spark reserves exactly one Sol; same input, fresh directory, l
   assert.equal(h.calls.length, 2);
 });
 
+test("Смена версии и разные виды эха не запускают резерв и не подменяют автора", async t => {
+  for (const [events, confirmed, warning] of [
+    [[{ type: "turn.completed", model: "next_X.1" }], "next_X.1", null],
+    [[{ type: "response.completed", response: { model: "new-version" } }], "new-version", "different"],
+    [[{ type: "item.completed", model: "ignored" }, { type: "error", model: "ignored" }], null, "unconfirmed"],
+    [[{ type: "turn.completed", model: "one" }, { type: "turn.completed", model: "two" }], null, "unconfirmed"],
+  ]) {
+    const h = await harness(t);
+    const options = { ...h.options, primaryModel: "next_X.1", fallbackModel: "other-id",
+      snapshot: { ...snapshot, pr: "1" },
+      execute: async r => ({ ...await h.success(r), events: events.map(JSON.stringify).join("\n") }) };
+    const audit = await runRound(options);
+    assert.deepEqual(h.calls.map(call => call.model), ["next_X.1"]);
+    assert.equal(audit.confirmedModel, confirmed);
+    const file = join(h.root, "output/profile.json");
+    const env = { REVIEW_ROLE: "codex", REVIEW_PROFILE_FILE: file, REVIEW_PROFILE_SHA256: digest(await readFile(file)),
+      BASE_SHA: snapshot.base, HEAD_SHA: snapshot.head, GITHUB_RUN_ID: snapshot.runId, GITHUB_RUN_ATTEMPT: "1",
+      GITHUB_REPOSITORY: snapshot.repository, PR_NUMBER: "1", REVIEW_CODEX_MODEL: "changed-before-publish" };
+    const report = await readFile(join(h.root, "output/review.json"));
+    const proof = verifyProfile(report, env);
+    assert.equal(proof.requested_model, "next_X.1");
+    assert.equal(proof.confirmed_model, confirmed);
+    assert.equal(proof.warning, warning);
+    for (const patch of [{ REVIEW_ROLE: "claude" }, { HEAD_SHA: snapshot.base }, { GITHUB_RUN_ATTEMPT: "2" },
+      { PR_NUMBER: "2" }, { REVIEW_PROFILE_SHA256: "1".repeat(64) }]) {
+      assert.throws(() => verifyProfile(report, { ...env, ...patch }));
+    }
+    assert.throws(() => verifyProfile("{}", env));
+  }
+});
+
+test("Пустой, ошибочный или совпадающий резерв не порождает повтор запроса", async t => {
+  for (const fallbackModel of ["", "space id", "new-primary"]) {
+    const h = await harness(t);
+    await assert.rejects(runRound({ ...h.options, primaryModel: "new-primary", fallbackModel,
+      execute: async r => { h.calls.push(r); return technical; } }));
+    assert.deepEqual(h.calls.map(r => r.model), ["new-primary"]);
+  }
+  const h = await harness(t);
+  await runRound({ ...h.options, primaryModel: "new-primary", fallbackModel: "new-reserve", execute: async r => {
+    if (r.model === "new-primary") { h.calls.push(r); return technical; }
+    return h.success(r);
+  } });
+  assert.deepEqual(h.calls.map(r => r.model), ["new-primary", "new-reserve"]);
+});
+
 test("a negative primary report is accepted without a replacement review", async t => {
   const h = await harness(t);
   const findings = [{ priority: "P1", title: "Ошибка", body: "Доказательство" }];
   const audit = await runRound({ ...h.options, execute: r => h.success(r, findings) });
-  assert.equal(audit.acceptedModel, PRIMARY_MODEL);
+  assert.equal(audit.acceptedRequestedModel, PRIMARY_MODEL);
   assert.equal(audit.fallbackReserved, false);
   assert.equal(h.calls.length, 1);
   assert.deepEqual(JSON.parse(await readFile(join(h.root, "output/review.json"), "utf8")).findings, findings);
@@ -103,17 +152,18 @@ test("Terra runs once in the single account without a Sol fallback", async t => 
   const audit = await runRound({ ...h.options, primaryModel: TERRA_MODEL,
     fallbackEnabled: false, execute: h.success });
   assert.deepEqual(h.calls.map(({ model, slot, profileId }) => ({ model, slot, profileId })),
-    [{ model: TERRA_MODEL, slot: "single-terra", profileId: null }]);
-  assert.equal(audit.acceptedModel, TERRA_MODEL);
+    [{ model: TERRA_MODEL, slot: "single-spark", profileId: null }]);
+  assert.equal(audit.acceptedRequestedModel, TERRA_MODEL);
   assert.equal(audit.fallbackReserved, false);
 });
 
-test("Terra rejects fallback and profile pools before creating a round", async t => {
+test("Академия запрещает резерв и пул независимо от версии", async t => {
+  const academy = { ...snapshot, repository: "Abrikosov-group/abrikosoff-academy" };
   const h = await harness(t);
-  await assert.rejects(runRound({ ...h.options, primaryModel: TERRA_MODEL,
-    execute: h.success }), /резерв Sol/u);
-  await assert.rejects(runRound({ ...h.options, primaryModel: TERRA_MODEL,
-    fallbackEnabled: false, profileRoot: "/profiles", execute: h.success }), /не поддерживает Terra/u);
+  await assert.rejects(runRound({ ...h.options, primaryModel: TERRA_MODEL, snapshot: academy,
+    execute: h.success }), /резерв/u);
+  await assert.rejects(runRound({ ...h.options, primaryModel: PRIMARY_MODEL, snapshot: academy,
+    fallbackEnabled: false, profileRoot: "/profiles", execute: h.success }), /пул/u);
   assert.equal(h.calls.length, 0);
 });
 
@@ -143,7 +193,7 @@ test("timeout followed by a graceful zero exit still reserves one fallback", asy
   } });
   assert.deepEqual(h.calls.map(r => r.model), [PRIMARY_MODEL, FALLBACK_MODEL]);
   assert.equal(audit.attempts[1].reason, "primary_timeout");
-  assert.equal(audit.acceptedModel, FALLBACK_MODEL);
+  assert.equal(audit.acceptedRequestedModel, FALLBACK_MODEL);
   assert.equal(fallbackReason({ code: 0, timedOut: false, events: "", reportPresent: false }), null);
   assert.equal(fallbackReason({ code: 0, timedOut: true, events: "", reportPresent: true }), null);
   assert.equal(fallbackReason({ code: 0, timedOut: true, events: JSON.stringify({ type: "error", status: 429, message: "Account limit" }) }), null);
@@ -189,7 +239,7 @@ test("account-3 Spark unavailable leads to account-3 Sol without touching expire
   const audit = await h.audit();
   assert.deepEqual(audit.attempts.map(attempt => attempt.slot), ["account-3-spark", "account-3-sol"]);
   assert.equal(audit.attempts[0].diagnostic.category, "model_unavailable");
-  assert.equal(audit.acceptedModel, FALLBACK_MODEL);
+  assert.equal(audit.acceptedRequestedModel, FALLBACK_MODEL);
 });
 
 test("account limit skips Sol on the exhausted account", async t => {
@@ -227,7 +277,7 @@ test("busy profiles are skipped and the audit keeps a bounded lock wait result",
   assert.deepEqual(h.calls.map(r => r.profileId), ["account-3", "account-1"]);
   const audit = await h.audit();
   assert.deepEqual(audit.busyProfiles, ["account-3"]);
-  assert.equal(audit.acceptedModel, PRIMARY_MODEL);
+  assert.equal(audit.acceptedRequestedModel, PRIMARY_MODEL);
   assert.equal(audit.attempts[0].diagnostic.category, "profile_busy");
 });
 
@@ -260,7 +310,7 @@ test("single-profile stop keeps the actual failure reason", async t => {
     assert.deepEqual(h.calls.map(call => call.slot), ["single-spark"], reason);
     assert.equal(audit.failure, reason);
     assert.equal(audit.fallbackReserved, false);
-    assert.equal(audit.acceptedModel, null);
+    assert.equal(audit.acceptedRequestedModel, null);
   }
 });
 
@@ -288,7 +338,7 @@ test("single-profile account_limit still reaches Sol when fallback is eligible",
     return h.success(request);
   } });
   assert.deepEqual(h.calls.map(call => call.slot), ["single-spark", "single-sol"]);
-  assert.equal(audit.acceptedModel, FALLBACK_MODEL);
+  assert.equal(audit.acceptedRequestedModel, FALLBACK_MODEL);
   assert.equal(audit.fallbackReserved, true);
 });
 
@@ -354,7 +404,7 @@ test("failed Sol retains its own safe diagnosis and never launches a third attem
   const audit = await h.audit();
   assert.deepEqual(h.calls.map(r => r.model), [PRIMARY_MODEL, FALLBACK_MODEL]);
   assert.equal(audit.failure, "fallback_unavailable");
-  assert.equal(audit.acceptedModel, null);
+  assert.equal(audit.acceptedRequestedModel, null);
   assert.equal(audit.attempts[1].previousId, audit.attempts[0].id);
   assert.equal(audit.attempts[1].reason, "primary_model_unavailable");
   assert.deepEqual(audit.attempts[1].diagnostic, {
@@ -528,7 +578,7 @@ test("a late primary result cannot overwrite the accepted fallback or Claude dat
   await writeFile(primaryPath, '{"findings":[{"late":true}]}');
   assert.equal(await readFile(join(h.root, "output/review.json"), "utf8"), '{"findings":[]}');
   assert.equal(await readFile(claudePath, "utf8"), "trusted Claude result");
-  assert.equal((await h.audit()).acceptedModel, FALLBACK_MODEL);
+  assert.equal((await h.audit()).acceptedRequestedModel, FALLBACK_MODEL);
 });
 
 test("CLI receives no GitHub token, user config, tools or writable workspace", () => {
@@ -653,7 +703,7 @@ test("PR guard rejects stale base/head, closed and unpermitted Draft", () => {
 
 test("only an explicitly model-scoped limit qualifies; nested common quota wins", () => {
   const modelError = { type: "error", error: { model: PRIMARY_MODEL, scope: "model", code: "model_rate_limit_exceeded" }, status: 429 };
-  const check = events => fallbackReason({ code: 1, events: events.map(JSON.stringify).join("\n"), reportPresent: false });
+  const check = events => fallbackReason({ model: PRIMARY_MODEL, code: 1, events: events.map(JSON.stringify).join("\n"), reportPresent: false });
   assert.equal(check([modelError]), "primary_model_limit");
   assert.equal(check([{ ...modelError, error: { ...modelError.error, scope: "account" } }]), "account_limit");
   assert.equal(check([modelError, { type: "error", status: 429, error: { message: "Account limit" } }]), "account_limit");
@@ -692,8 +742,10 @@ console.log(JSON.stringify({type:'error', status:400,error:{type:'invalid_reques
   const calls = (await readFile(callsPath, "utf8")).trim().split("\n").map(JSON.parse);
   assert.deepEqual(calls.map(call => call.model), [PRIMARY_MODEL, FALLBACK_MODEL]);
   assert.equal(calls[0].prompt, calls[1].prompt);
-  assert.equal(await readFile(output, "utf8"), `review_model=${FALLBACK_MODEL}\nfallback_used=true\n`);
-  assert.equal((await h.audit()).acceptedModel, FALLBACK_MODEL);
+  const profile = await readFile(join(h.root, "output/profile.json"));
+  assert.equal(await readFile(output, "utf8"), `profile_sha256=${digest(profile)}\nreview_model=${FALLBACK_MODEL}\nfallback_used=true\n`);
+  assert.equal(JSON.parse(profile).confirmed_model, null);
+  assert.equal((await h.audit()).acceptedRequestedModel, FALLBACK_MODEL);
 });
 
 test("failure log summarizes round.json with allowlisted fields and never prints child stderr", async t => {
@@ -780,7 +832,7 @@ test("T2 пропущенный из-за занятости слот не те�
   ]);
   assert.deepEqual(slotStatuses(audit, "account-2-spark"), ["busy", "busy", "finished"]);
   assert.deepEqual(slotStatuses(audit, "account-2-sol"), ["finished"]);
-  assert.equal(audit.acceptedModel, FALLBACK_MODEL);
+  assert.equal(audit.acceptedRequestedModel, FALLBACK_MODEL);
   assert.deepEqual(JSON.parse(await readFile(join(h.root, "output/review.json"), "utf8")).findings, findings);
   assert.deepEqual(time.waits(), [1_000, 1_000]);
   await assert.rejects(runRound({ ...h.options, profileRoot: "/profiles" }), /EEXIST/u);
@@ -806,7 +858,7 @@ test("T3 занятость учитывается по слоту, а не по
   assert.equal(h.calls.filter(call => call.slot === "account-1-sol").length, 2);
   assert.deepEqual(slotStatuses(audit, "account-1-spark"), ["finished"]);
   assert.deepEqual(slotStatuses(audit, "account-1-sol"), ["busy", "finished"]);
-  assert.equal(audit.acceptedModel, FALLBACK_MODEL);
+  assert.equal(audit.acceptedRequestedModel, FALLBACK_MODEL);
   assert.deepEqual(time.waits(), [1_000]);
 });
 
@@ -865,7 +917,7 @@ test("T5 исчерпанный профиль не возвращается, з
   assert.deepEqual(audit.exhaustedProfiles, ["account-3"]);
   assert.deepEqual(slotStatuses(audit, "account-3-spark"), ["finished"]);
   assert.deepEqual(slotStatuses(audit, "account-1-spark"), ["busy", "finished"]);
-  assert.equal(audit.acceptedModel, PRIMARY_MODEL);
+  assert.equal(audit.acceptedRequestedModel, PRIMARY_MODEL);
   assert.deepEqual(time.waits(), [1_000]);
 });
 
@@ -879,7 +931,7 @@ test("T6 принятый отчёт остаётся единственным �
   } });
   assert.deepEqual(h.calls.map(call => call.slot), ["account-3-spark", "account-1-spark", "account-2-spark"]);
   assert.deepEqual(audit.attempts.map(attempt => attempt.status), ["busy", "busy", "finished"]);
-  assert.equal(audit.acceptedModel, PRIMARY_MODEL);
+  assert.equal(audit.acceptedRequestedModel, PRIMARY_MODEL);
   assert.deepEqual(JSON.parse(await readFile(join(h.root, "output/review.json"), "utf8")).findings, findings);
   await assert.rejects(runRound({ ...h.options, profileRoot: "/profiles" }), /EEXIST/u);
   assert.equal(h.calls.length, 3);
@@ -898,7 +950,7 @@ test("T6 невалидный отчёт прекращает раунд без 
   assert.deepEqual(h.calls.map(call => call.slot), ["account-3-spark", "account-1-spark", "account-2-spark"]);
   const audit = await h.audit();
   assert.equal(audit.status, "unavailable");
-  assert.equal(audit.acceptedModel, null);
+  assert.equal(audit.acceptedRequestedModel, null);
   assert.equal(audit.fallbackReserved, false);
   assert.deepEqual(audit.attempts.map(attempt => attempt.status), ["busy", "busy", "finished"]);
 });
@@ -912,7 +964,7 @@ test("T6 ошибка авторизации прекращает раунд б�
   assert.deepEqual(h.calls.map(call => call.slot), ["account-3-spark", "account-1-spark", "account-2-spark"]);
   const audit = await h.audit();
   assert.equal(audit.status, "unavailable");
-  assert.equal(audit.acceptedModel, null);
+  assert.equal(audit.acceptedRequestedModel, null);
   assert.equal(audit.attempts[2].diagnostic.category, "authentication");
 });
 
@@ -967,7 +1019,7 @@ test("T7 одиночный режим без profileRoot не изменяет�
     [["single-spark", null, PRIMARY_MODEL], ["single-sol", null, FALLBACK_MODEL]]);
   assert.deepEqual(audit.attempts.map(attempt => attempt.status), ["finished", "finished"]);
   assert.deepEqual(audit.busyProfiles, []);
-  assert.equal(audit.acceptedModel, FALLBACK_MODEL);
+  assert.equal(audit.acceptedRequestedModel, FALLBACK_MODEL);
 });
 
 test("T7 отключённый fallback и повторный запуск останавливаются на техническом отказе", async t => {
@@ -985,7 +1037,7 @@ test("T7 отключённый fallback и повторный запуск ос
     const audit = await h.audit();
     assert.equal(audit.status, "unavailable");
     assert.equal(audit.failure, "provider_technical_failure");
-    assert.equal(audit.acceptedModel, null);
+    assert.equal(audit.acceptedRequestedModel, null);
   }
 });
 
@@ -1000,7 +1052,7 @@ test("T7 account_limit ротирует профили и не даёт повт
   assertSlotAuditOrder(audit);
   assert.deepEqual(audit.exhaustedProfiles, ["account-3", "account-1", "account-2"]);
   assert.equal(audit.status, "unavailable");
-  assert.equal(audit.acceptedModel, null);
+  assert.equal(audit.acceptedRequestedModel, null);
 });
 
 // P2: бюджет раунда согласован с timeout-minutes задания analyze-codex. Значения
@@ -1079,5 +1131,5 @@ test("budget exhaustion keeps the reason of the last finished attempt", async t 
   const audit = await h.audit();
   assert.equal(audit.status, "unavailable");
   assert.equal(audit.failure, "provider_technical_failure");
-  assert.equal(audit.acceptedModel, null);
+  assert.equal(audit.acceptedRequestedModel, null);
 });
