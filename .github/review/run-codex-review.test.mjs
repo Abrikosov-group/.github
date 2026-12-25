@@ -101,7 +101,7 @@ test("Смена версии и разные виды эха не запуск�
   ]) {
     const h = await harness(t);
     const options = { ...h.options, primaryModel: "next_X.1", fallbackModel: "other-id",
-      snapshot: { ...snapshot, pr: "1" },
+      snapshot: { ...snapshot, pr: confirmed === null ? 1 : "1" },
       execute: async r => ({ ...await h.success(r), events: events.map(JSON.stringify).join("\n") }) };
     const audit = await runRound(options);
     assert.deepEqual(h.calls.map(call => call.model), ["next_X.1"]);
@@ -136,14 +136,42 @@ test("Короткая модель не разрешает резерв по ч
     events: JSON.stringify({ type: "turn.failed", error }) });
   assert.equal(check({ message: "Model not found: demo-model" }), "primary_model_unavailable");
   assert.equal(check({ message: "Model not found: demo-model.v2" }), null);
+  assert.equal(check({ message: "Model not found: `demo-model`" }), "primary_model_unavailable");
   for (const code of ["model_not_found", "model_not_available", "unsupported_model"]) {
     const message = "Project X does not have access to model demo-model.";
     assert.equal(check({ code, message }), "primary_model_unavailable");
     assert.equal(check({ code, message, model: "different" }), null);
     assert.equal(check({ code, message: message + "v2" }), null);
     assert.equal(check({ code, message: "No model name" }), null);
+    for (const q of ["'", '"', "`"]) {
+      for (const text of [`Project does not have access to model ${q}demo-model${q}`,
+        `The model ${q}demo-model${q} has been deprecated.`]) {
+        assert.equal(check({ code, message: text }), "primary_model_unavailable");
+      }
+    }
     assert.equal(check({ code, message, status: 403 }), null);
   }
+});
+
+test("Рекомендация другой модели не считается отказом запрошенной", () => {
+  for (const message of ["Model other-model not found. Try 'demo-model' instead.",
+    "Model not found: `other-model`. Try model `demo-model`.", "Unknown project 'demo-model'."]) {
+    const events = JSON.stringify({ type: "error", code: "model_not_found", message });
+    assert.equal(fallbackReason({ code: 1, events, model: "demo-model" }), null);
+  }
+});
+
+test("Резерв в первом аккаунте виден в итоге при успехе основной модели второго", async t => {
+  const h = await harness(t);
+  const outputPath = join(h.root, "outputs");
+  const audit = await runRound({ ...h.options, outputPath, profileRoot: "/profiles", execute: async r => {
+    if (r.profileId === "account-3") return r.model === PRIMARY_MODEL ? unavailable : technical;
+    return h.success(r);
+  } });
+  assert.equal(audit.fallbackReserved, true);
+  const profile = JSON.parse(await readFile(join(h.root, "output/profile.json"), "utf8"));
+  assert.equal(profile.automatic_fallback, false);
+  assert.match(await readFile(outputPath, "utf8"), /(?:^|\n)fallback_used=true\n/u);
 });
 
 test("Пустой, ошибочный или совпадающий резерв не порождает повтор запроса", async t => {

@@ -201,6 +201,19 @@ test("делает видимыми Unicode-символы из сбоя зап�
   assert.doesNotMatch(validated.findings[0].body, /\p{Cf}/u);
 });
 
+test("Цитата префикса в замечании остаётся видимым текстом", () => {
+  const review = validReview();
+  review.findings[0].body = "Пример из кода `<!-- codex-review:` скрывает последнее замечание.";
+  const checked = validateReviewJson(review);
+  const payload = buildReviewPayload({findings: []}, BASE_SHA, HEAD_SHA, CODEX,
+    {unanchoredFindings: checked.findings, binaryManifest: binaryManifest()});
+  assert.equal(trustedReviewBlockingFindings(payload), 1);
+  assert.match(payload.body, /codex-review:` скрывает/u);
+  assert.equal(payload.body.split("<!-- codex-review:").length, 2);
+  review.findings[0].body = "Проверка скрытого `<!-- произвольный текст -->` в отзыве.";
+  assert.throws(() => validateReviewJson(review), /скрытую разметку/u);
+});
+
 test("после нормализации по-прежнему отклоняет скрытую разметку", () => {
   const review = validReview();
   review.findings[0].body = "Проверка пропускает <!-- служебный маркер --> внутри результата.";
@@ -876,6 +889,7 @@ test("После смены настроек до доставки и возвр
   assert.ok(reviews[0].body.startsWith(reviewMarker(BASE_SHA, HEAD_SHA, OTHER)));
   assert.match(reviews[0].body, /P1=1/u);
   reviews[0].body += "\nПример из проверяемого файла: <!-- codex-reviewer -->";
+  reviews[0].body += "\nЦитаты `<!-- codex-review:`, `<!-- review-findings:` и `<!-- review-binary-coverage:`.";
   reviews.unshift({ ...old, id: 3, body: reviewMarker(BASE_SHA, HEAD_SHA, OTHER) + "\nУстарело" },
     { ...old, id: 4, body: legacy.replace(binaryCoverageMarker(), binaryCoverageMarker().replace(/[a-f0-9]{64}/u, "d".repeat(64))) });
   await runMainWithFetch(fake, { profile: STANDARD, FORCE_REVIEW: "false",
