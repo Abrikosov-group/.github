@@ -35,10 +35,15 @@ export function runContext(env) {
 
 export function verifyRun(snapshot, env) {
   const expected = runContext(env);
+  // A publication-only retry consumes the successful producer's original output.
+  const producer = env.REVIEW_ANALYSIS_ATTEMPT ?? env.GITHUB_RUN_ATTEMPT;
+  if (!/^[1-9]\d*$/u.test(producer) || Number(producer) > expected.runAttempt) {
+    throw new Error("Не совпала попытка анализа.");
+  }
   if (![expected.pr, expected.runId, expected.runAttempt].every(id => /^[1-9][0-9]*$/u.test(String(id)))) {
     throw new Error("Недопустимый идентификатор запуска ревью.");
   }
-  for (const [field, value] of Object.entries(expected)) {
+  for (const [field, value] of Object.entries({ ...expected, runAttempt: Number(producer) })) {
     if (!value || snapshot?.[field] !== value) throw new Error("Не совпал снимок запуска ревью.");
   }
 }
@@ -84,8 +89,10 @@ function claudeModels(path) {
     throw new Error("Claude завершился с ошибкой.");
   }
   return results.flatMap(({ modelUsage }) => {
-    if (!modelUsage || typeof modelUsage !== "object" || Array.isArray(modelUsage)) return [];
-    return Object.entries(modelUsage).map(([key, value]) => value?.canonicalModel ?? key);
+    if (!modelUsage || typeof modelUsage !== "object" || Array.isArray(modelUsage) ||
+        !Object.keys(modelUsage).length) return [null];
+    return Object.entries(modelUsage).map(([key, value]) =>
+      value && typeof value === "object" && !Array.isArray(value) ? value.canonicalModel ?? key : null);
   });
 }
 

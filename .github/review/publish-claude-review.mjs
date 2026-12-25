@@ -637,6 +637,7 @@ export async function reviewNeeded({
   }
 
   const existingReview = await findExistingReview({
+    binaryManifest,
     repository,
     pullNumber,
     baseSha,
@@ -706,6 +707,7 @@ export async function main(deepseekProfile) {
   }
 
   const existingReview = await findExistingReview({
+    binaryManifest,
     repository,
     pullNumber,
     baseSha,

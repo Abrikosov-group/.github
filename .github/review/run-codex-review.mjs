@@ -58,7 +58,7 @@ function responseModels(events = "") {
     if (event?.type === "turn.completed") observed.push(event.model);
     if (event?.type === "response.completed") observed.push(event.response?.model);
   }
-  return observed.filter(value => value != null);
+  return observed;
 }
 const SHA = /^[a-f0-9]{40}$/u;
 const MAX_OUTPUT = 2 * 1024 * 1024;
@@ -113,6 +113,15 @@ function structuredErrors(events = "") {
   return errors;
 }
 
+function unavailableModel(error, model) {
+  if (!modelId(model) || !error || (error.model != null && error.model !== model)) return false;
+  if (error.model === model && ["model_not_found", "model_not_available", "unsupported_model"].includes(error.code)) return true;
+  const message = typeof error.message === "string" ? error.message : "";
+  const match = message.match(/(?:^|\s)(?:the\s+)?['"`]([a-z0-9._-]+)['"`]\s+model\s+(?:is not supported|is not available|does not exist)\b/iu)
+    ?? message.match(/\bmodel\s+['"`]?([a-z0-9._-]+)['"`]?\s+(?:is not supported|is not available|does not exist|not found)\b/iu);
+  return match?.[1] === model;
+}
+
 // Only fixed categories/codes and bounded numbers leave the process. Provider
 // messages, arbitrary error fields, stderr and model text never enter the audit.
 export function attemptDiagnostic({ model, result, report }) {
@@ -136,7 +145,7 @@ export function attemptDiagnostic({ model, result, report }) {
     || ((httpStatus === 429 || code === "rate_limit_exceeded") && !modelLimit)) category = "shared_quota";
   else if (modelLimit) category = "model_limit";
   else if (/context.{0,30}(window|length|limit)|input.{0,30}(large|invalid|limit)|invalid.{0,10}(schema|prompt)/iu.test(description)) category = "invalid_input";
-  else if ((description.includes(model) && /not supported|not available|does not exist|model.not.found/iu.test(description))
+  else if (unavailableModel(error, model)
     || ["model_not_found", "model_not_available", "unsupported_model"].includes(code)) category = "model_unavailable";
   else if (/server_error|internal_server_error|service_unavailable|connection_reset|connection_error/iu.test(description)
     || [500, 502, 503, 504].includes(httpStatus)) category = "provider_failure";
@@ -181,7 +190,7 @@ export function fallbackReason({ code, signal, events, reportPresent, timedOut, 
     const message = `${e.code ?? e.type ?? ""} ${e.message ?? ""}`;
     if (accountLimit(e)) return "account_limit";
     if (modelLimit(e)) return reserve ? "model_limit" : "primary_model_limit";
-    if (message.includes(model) && /not supported|not available|does not exist|model.not.found/iu.test(message)) {
+    if (unavailableModel(e, model)) {
       return reserve ? "model_unavailable" : "primary_model_unavailable";
     }
     if (/server_error|internal_server_error|service_unavailable|connection_reset|connection_error/iu.test(message)

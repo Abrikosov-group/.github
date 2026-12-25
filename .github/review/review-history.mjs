@@ -83,7 +83,15 @@ export function latestReview(reviews, context, latest = null) {
         /<!-- (?:claude|codex|deepseek)-(?:review|(?:fallback-)?profile)/u.test(lines.slice(2).join("\n"))) continue;
     const current = lines[1] === `<!-- ${markers.get(role)[1]} -->` ||
       (role === "codex" && fallbackEnabled && lines[1] === `<!-- ${fallbackMarker} -->`);
-    if (current || legacyProfile(lines, model, review, context)) latest = review;
+    if (!current && !legacyProfile(lines, model, review, context)) continue;
+    // Standalone callers with no manifest cannot prove equivalence and must
+    // still inspect the newest marker, even if its metrics are incomplete.
+    if (context.binaryManifest && (trustedReviewBlockingFindings(review) === null ||
+        !trustedBinaryCoverage(review, context.binaryManifest))) {
+      context.onInvalid?.();
+      continue;
+    }
+    latest = review;
   }
   return latest;
 }
@@ -91,13 +99,15 @@ export function latestReview(reviews, context, latest = null) {
 // The same selector is used before spending quota and again at publication.
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   const env = process.env;
+  const manifest = { binaryManifestSha256: env.BINARY_MANIFEST_SHA256, files: { length: env.BINARY_FILES } };
+  let rejected = false;
   const review = latestReview(JSON.parse(readFileSync(0, "utf8")).flat(), {
     baseSha: env.BASE_SHA, headSha: env.HEAD_SHA, role: process.argv[2],
     publisherLogin: env.REVIEW_PUBLISHER_LOGIN, repository: env.REPOSITORY,
+    binaryManifest: manifest, onInvalid: () => { rejected = true; },
     fallbackEnabled: env.CODEX_FALLBACK_ENABLED === "true",
   });
-  const manifest = { binaryManifestSha256: env.BINARY_MANIFEST_SHA256, files: { length: env.BINARY_FILES } };
   const count = trustedReviewBlockingFindings(review);
-  if (count !== null && trustedBinaryCoverage(review, manifest)) process.stdout.write(String(count));
-  else if (review) console.error("Существующее ревью не содержит доверенных метрик или данных о снимке.");
+  if (count !== null) process.stdout.write(String(count));
+  else if (rejected) console.error("Существующее ревью не содержит доверенных метрик или данных о снимке.");
 }
