@@ -116,19 +116,23 @@ function structuredErrors(events = "") {
 function unavailableModel(error, model) {
   if (!modelId(model) || !error || (error.model != null && error.model !== model)) return false;
   const message = typeof error.message === "string" ? error.message : "";
-  if (["model_not_found", "model_not_available", "unsupported_model"].includes(error.code)) {
-    if (error.model === model) return true;
-    // Some clients put the identifier only in the message. Compare whole
-    // identifiers, including dots in versions, ignoring sentence punctuation.
-    const named = message.match(/\bmodel(?:\s+|:\s*)['"]?([a-z0-9._-]+)/iu)?.[1];
-    if (named === model || named === model + ".") return true;
-    if (message.trim() === model || message.match(/['"]([a-z0-9._-]+)['"]/iu)?.[1] === model) return true;
+  const unavailable = ["model_not_found", "model_not_available", "unsupported_model"].includes(error.code);
+  if (unavailable && error.model === model) return true;
+  // Bind the name to the failure. Another quoted name can be a suggestion,
+  // account, or project. Quoted identifiers must match including punctuation.
+  const named = message.match(/\bmodel not found:\s*(.+)/iu)
+    ?? message.match(/(?:^|\s)(?:the\s+)?(['"`][a-z0-9._-]+['"`])\s+model\s+(?:is not supported|is not available|does not exist)\b/iu)
+    ?? message.match(/\bmodel\s+(['"`]?[a-z0-9._-]+['"`]?)\s+(?:is not supported|is not available|does not exist|not found)\b/iu);
+  const detail = named ?? (unavailable && message.match(
+    /(?:\baccess to model\s+|^(?:the\s+)?model(?:\s+|:\s*)|^unsupported model:\s*)(.+)/iu));
+  if (!detail) {
+    const bare = message.trim();
+    return unavailable && (bare === model || bare.match(/^(['"`])([a-z0-9._-]+)\1$/iu)?.[2] === model);
   }
-  const missing = message.match(/\bmodel not found:\s*['"]?([a-z0-9._-]+)/iu)?.[1];
-  if (missing === model || missing === model + ".") return true;
-  const match = message.match(/(?:^|\s)(?:the\s+)?['"`]([a-z0-9._-]+)['"`]\s+model\s+(?:is not supported|is not available|does not exist)\b/iu)
-    ?? message.match(/\bmodel\s+['"`]?([a-z0-9._-]+)['"`]?\s+(?:is not supported|is not available|does not exist|not found)\b/iu);
-  return match?.[1] === model;
+  const quoted = detail[1].match(/^(['"`])([a-z0-9._-]+)\1(?=$|[\s.,:;!?])/iu);
+  if (quoted) return quoted[2] === model;
+  const id = detail[1].match(/^([a-z0-9._-]+)(?=$|[\s,:;!?])/iu)?.[1];
+  return id === model || id === model + ".";
 }
 
 // Only fixed categories/codes and bounded numbers leave the process. Provider
@@ -404,6 +408,10 @@ export async function runRound({ root, snapshot, fallbackEnabled, currentPR,
         requested_effort: "xhigh", fast: false, automatic_fallback: reserve,
       }, { GITHUB_OUTPUT: outputPath });
       await persist();
+      // The accepted profile describes the last attempt, the job reports
+      // whether a reserve was used anywhere in this round.
+      if (outputPath) await writeFile(outputPath,
+        `review_model=${model}\nfallback_used=${audit.fallbackReserved}\n`, { flag: "a" });
       return { accepted: true, reason: null };
     }
     const reasonCode = result.overflow ? null : fallbackReason({ ...result, model, reserve, reportPresent: report.present });
@@ -505,9 +513,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
       assertCurrentPR(JSON.parse(raw), snapshot, process.env.REVIEW_DRAFTS === "true");
     },
   }).then(async audit => {
-    if (process.env.GITHUB_OUTPUT) await writeFile(process.env.GITHUB_OUTPUT,
-      `review_model=${audit.acceptedRequestedModel}\nfallback_used=${audit.attempts.at(-1).reserve}\n`, { flag: "a" });
-    console.log(`Codex - запрос ${audit.acceptedRequestedModel}, подтверждение ${audit.confirmedModel ?? "отсутствует"}, xhigh, service_tier=default, резерв ${audit.attempts.at(-1).reserve}.`);
+    console.log(`Codex - запрос ${audit.acceptedRequestedModel}, подтверждение ${audit.confirmedModel ?? "отсутствует"}, xhigh, service_tier=default, резерв в раунде ${audit.fallbackReserved}, принят резерв ${audit.attempts.at(-1).reserve}.`);
   }).catch(async () => {
     // Error text can contain a child stderr or a transport response. Read only
     // allowlisted identifiers from the persisted audit, not the thrown error.

@@ -44,7 +44,11 @@ export function verifyRun(snapshot, env) {
     throw new Error("Недопустимый идентификатор запуска ревью.");
   }
   for (const [field, value] of Object.entries({ ...expected, runAttempt: Number(producer) })) {
-    if (!value || snapshot?.[field] !== value) throw new Error("Не совпал снимок запуска ревью.");
+    // Earlier producers also accepted a numeric PR. Compare canonical IDs
+    // without coercing arbitrary JSON or changing the original receipt.
+    const raw = snapshot?.[field];
+    const actual = field === "pr" && Number.isSafeInteger(raw) ? String(raw) : raw;
+    if (!value || actual !== value) throw new Error("Не совпал снимок запуска ревью.");
   }
 }
 

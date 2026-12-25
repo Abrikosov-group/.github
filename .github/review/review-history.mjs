@@ -27,9 +27,9 @@ const countsPattern = /^<!-- review-findings:P0=(\d+);P1=(\d+);P2=(\d+) -->$/u;
 const coveragePattern = /^<!-- review-binary-coverage:sha256=([a-f0-9]{64});files=(\d+) -->$/u;
 
 function uniqueMarker(body, prefix, pattern) {
-  if (typeof body !== "string" || body.split(prefix).length !== 2) return null;
-  const line = body.split("\n").find(line => line.startsWith(prefix));
-  return line?.match(pattern) ?? null;
+  if (typeof body !== "string") return null;
+  const lines = body.split("\n").filter(line => line.trimStart().startsWith(prefix));
+  return lines.length === 1 ? lines[0].match(pattern) : null;
 }
 
 export function trustedReviewBlockingFindings(review) {
@@ -80,7 +80,7 @@ export function latestReview(reviews, context, latest = null) {
     const lines = review.body.split("\n");
     const model = modelId(lines[0].slice(start.length, -4));
     if (!model || !lines[0].endsWith(" -->") ||
-        /<!-- (?:(?:claude|codex)-review|deepseek-review-max-v1|(?:claude|codex|deepseek)-profile|codex-fallback-profile):/u.test(lines.slice(2).join("\n"))) continue;
+        lines.slice(2).some(line => /^\s*<!-- (?:(?:claude|codex)-review|deepseek-review-max-v1|(?:claude|codex|deepseek)-profile|codex-fallback-profile):/u.test(line))) continue;
     const current = lines[1] === `<!-- ${markers.get(role)[1]} -->` ||
       (role === "codex" && fallbackEnabled && lines[1] === `<!-- ${fallbackMarker} -->`);
     if (!current && !legacyProfile(lines, model, review, context)) continue;

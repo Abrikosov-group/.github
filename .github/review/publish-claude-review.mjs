@@ -46,7 +46,11 @@ function makeInvisibleUnicodeVisible(value, label) {
     throw new Error(`${label} похоже на секрет или персональные данные; публикация остановлена.`);
   }
 
-  return value.replace(
+  // Render only a quoted, incomplete marker name as visible code. Full
+  // comments and unquoted markup still go through the rejection below.
+  const visible = value.replace(/`<!-- ((?:claude|codex)-review|deepseek-review-max-v1|(?:claude|codex|deepseek)-profile|codex-fallback-profile|review-findings|review-binary-coverage):`/gu,
+    "`U+003C!-- $1:`");
+  return visible.replace(
     INVISIBLE_UNICODE_PATTERN,
     (character) => `U+${character.codePointAt(0).toString(16).toUpperCase().padStart(4, "0")}`,
   );
