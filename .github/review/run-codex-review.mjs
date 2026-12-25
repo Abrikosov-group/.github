@@ -115,8 +115,17 @@ function structuredErrors(events = "") {
 
 function unavailableModel(error, model) {
   if (!modelId(model) || !error || (error.model != null && error.model !== model)) return false;
-  if (error.model === model && ["model_not_found", "model_not_available", "unsupported_model"].includes(error.code)) return true;
   const message = typeof error.message === "string" ? error.message : "";
+  if (["model_not_found", "model_not_available", "unsupported_model"].includes(error.code)) {
+    if (error.model === model) return true;
+    // Some clients put the identifier only in the message. Compare whole
+    // identifiers, including dots in versions, ignoring sentence punctuation.
+    const named = message.match(/\bmodel(?:\s+|:\s*)['"]?([a-z0-9._-]+)/iu)?.[1];
+    if (named === model || named === model + ".") return true;
+    if (message.trim() === model || message.match(/['"]([a-z0-9._-]+)['"]/iu)?.[1] === model) return true;
+  }
+  const missing = message.match(/\bmodel not found:\s*['"]?([a-z0-9._-]+)/iu)?.[1];
+  if (missing === model || missing === model + ".") return true;
   const match = message.match(/(?:^|\s)(?:the\s+)?['"`]([a-z0-9._-]+)['"`]\s+model\s+(?:is not supported|is not available|does not exist)\b/iu)
     ?? message.match(/\bmodel\s+['"`]?([a-z0-9._-]+)['"`]?\s+(?:is not supported|is not available|does not exist|not found)\b/iu);
   return match?.[1] === model;

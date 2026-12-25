@@ -80,7 +80,7 @@ export function latestReview(reviews, context, latest = null) {
     const lines = review.body.split("\n");
     const model = modelId(lines[0].slice(start.length, -4));
     if (!model || !lines[0].endsWith(" -->") ||
-        /<!-- (?:claude|codex|deepseek)-(?:review|(?:fallback-)?profile)/u.test(lines.slice(2).join("\n"))) continue;
+        /<!-- (?:(?:claude|codex)-review|deepseek-review-max-v1|(?:claude|codex|deepseek)-profile|codex-fallback-profile):/u.test(lines.slice(2).join("\n"))) continue;
     const current = lines[1] === `<!-- ${markers.get(role)[1]} -->` ||
       (role === "codex" && fallbackEnabled && lines[1] === `<!-- ${fallbackMarker} -->`);
     if (!current && !legacyProfile(lines, model, review, context)) continue;
